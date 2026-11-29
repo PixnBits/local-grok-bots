@@ -16,6 +16,32 @@ import (
 	"time"
 )
 
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestHTTPAllowPathTooLong(t *testing.T) {
+	base, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	parent := filepath.Join(base, strings.Repeat("a", 90))
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = StartHTTPAllowProxy(parent, EgressConfig{})
+	if err == nil || !strings.Contains(err.Error(), "socket path is too long") || strings.Contains(err.Error(), "not available") {
+		t.Fatalf("err %v", err)
+	}
+}
+
 func TestHTTPAllowProxyFiltersTargets(t *testing.T) {
 	up := listenLocal(t)
 	defer up.Close()
@@ -32,7 +58,7 @@ func TestHTTPAllowProxyFiltersTargets(t *testing.T) {
 		_, _ = c.Write([]byte("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 	}()
 	var dialed []string
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"Allowed.Test."},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -106,7 +132,7 @@ func TestEgressDecideReplacesAllowList(t *testing.T) {
 			_ = c.Close()
 		}
 	}()
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test", "10.1.2.3"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -200,7 +226,7 @@ func TestEgressDecideReplacesAllowList(t *testing.T) {
 }
 
 func TestHTTPAllowEmptyListDenies(t *testing.T) {
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Dial: func(context.Context, string, string) (net.Conn, error) {
 			t.Fatal("empty allowlist dialed")
 			return nil, io.EOF
@@ -255,7 +281,7 @@ func TestResolvedAddressesAreRefused(t *testing.T) {
 	var current net.IP
 	var dialed []string
 	var lookups int
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			lookups++
@@ -291,7 +317,7 @@ func TestResolvedAddressesAreRefused(t *testing.T) {
 func TestDialUsesTheCheckedIPOnce(t *testing.T) {
 	var lookups int
 	var dialed []string
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			lookups++
@@ -318,7 +344,7 @@ func TestDialUsesTheCheckedIPOnce(t *testing.T) {
 	}
 	lookups = 0
 	dialed = nil
-	p2, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p2, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("192.0.2.10"), net.ParseIP("10.1.2.3")}, nil
@@ -340,7 +366,7 @@ func TestDialUsesTheCheckedIPOnce(t *testing.T) {
 
 func TestListedLiteralSpecialRangesAreRefused(t *testing.T) {
 	for _, s := range []string{"100.64.0.1", "0.1.2.3", "198.18.0.1", "10.9.8.7", "192.168.0.8", "169.254.1.1"} {
-		p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+		p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 			Allow: []string{s},
 			Dial: func(context.Context, string, string) (net.Conn, error) {
 				t.Fatalf("dialed %s", s)
@@ -360,7 +386,7 @@ func TestListedLiteralSpecialRangesAreRefused(t *testing.T) {
 
 func TestEgressPortsDefaultAndNarrow(t *testing.T) {
 	var dialed int
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -386,7 +412,7 @@ func TestEgressPortsDefaultAndNarrow(t *testing.T) {
 	if dialed != 0 {
 		t.Fatalf("closed port dialed %d", dialed)
 	}
-	narrow, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	narrow, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Ports: []int{443},
 		Dial: func(context.Context, string, string) (net.Conn, error) {
@@ -402,7 +428,7 @@ func TestEgressPortsDefaultAndNarrow(t *testing.T) {
 	if !strings.Contains(body, "403") {
 		t.Fatalf("narrow %q", body)
 	}
-	none, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	none, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Ports: []int{},
 		Dial: func(context.Context, string, string) (net.Conn, error) {
@@ -454,7 +480,7 @@ func TestConnectRequiresMatchingSNI(t *testing.T) {
 				got <- append([]byte(nil), buf[:n]...)
 			}()
 			evCh := make(chan EgressEvent, 1)
-			p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+			p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 				Allow: []string{"allowed.test"},
 				Resolve: func(context.Context, string) ([]net.IP, error) {
 					return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -502,7 +528,7 @@ func TestConnectRequiresMatchingSNI(t *testing.T) {
 func TestEgressAuditOmitsRequestBytes(t *testing.T) {
 	const marker = "unit-header-marker"
 	var events []EgressEvent
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil

@@ -30,7 +30,7 @@ func TestEgressReplacesBearer(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader("ok")),
 		}, nil
 	})
-	eg, err := StartEgress(t.TempDir(), []string{"api.test"}, nil, "real-token-value", trip)
+	eg, err := StartEgress(shortTempDir(t), []string{"api.test"}, nil, "real-token-value", trip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +660,7 @@ func TestEgressPathAllowlistSkipsUpstream(t *testing.T) {
 			t.Fatalf("%s contacted upstream", path)
 		}
 	}
-	if _, err := StartEgress(t.TempDir(), []string{"api.test"}, []string{"/v1/../admin"}, "tok", trip); err == nil {
+	if _, err := StartEgress(shortTempDir(t), []string{"api.test"}, []string{"/v1/../admin"}, "tok", trip); err == nil {
 		t.Fatal("bad prefix started")
 	}
 	eg.Close()
@@ -817,7 +817,7 @@ func TestNormalizeProxyPath(t *testing.T) {
 
 func startBridge(t *testing.T, prefixes []string, trip roundTripFunc) (*Egress, string) {
 	t.Helper()
-	eg, err := StartEgress(t.TempDir(), []string{"api.test"}, prefixes, "real-token-value", trip)
+	eg, err := StartEgress(shortTempDir(t), []string{"api.test"}, prefixes, "real-token-value", trip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -850,6 +850,51 @@ func rawStatus(t *testing.T, addr, target string) int {
 	return resp.StatusCode
 }
 
+func TestListenUnixPathTooLong(t *testing.T) {
+	eg, err := StartLoopback([]string{"api.test"}, nil, func() (string, error) {
+		return "tok", nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eg.Close()
+	err = eg.ListenUnix(longSocketParent(t))
+	if err == nil || !strings.Contains(err.Error(), "socket path is too long") || strings.Contains(err.Error(), "not available") {
+		t.Fatalf("listen %v", err)
+	}
+}
+
+func TestStartEgressPathTooLong(t *testing.T) {
+	_, err := StartEgress(longSocketParent(t), []string{"api.test"}, nil, "tok", nil)
+	if err == nil || !strings.Contains(err.Error(), "socket path is too long") || strings.Contains(err.Error(), "not available") {
+		t.Fatalf("start %v", err)
+	}
+}
+
+func longSocketParent(t *testing.T) string {
+	t.Helper()
+	base, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	parent := filepath.Join(base, strings.Repeat("a", 90))
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return parent
+}
+
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func TestLoopbackServesUnixSocket(t *testing.T) {
 	eg, err := StartLoopback([]string{GrokChatHost}, nil, func() (string, error) {
 		return "real-token-value", nil
@@ -860,10 +905,10 @@ func TestLoopbackServesUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer eg.Close()
-	if err := eg.ListenUnix(t.TempDir()); err != nil {
+	if err := eg.ListenUnix(shortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := eg.ListenUnix(t.TempDir()); err != nil {
+	if err := eg.ListenUnix(shortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	sock := eg.Sock()

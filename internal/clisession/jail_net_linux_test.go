@@ -19,6 +19,16 @@ import (
 	"github.com/PixnBits/local-grok-bots/internal/sandbox"
 )
 
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func TestGrokJailHidesHostNetwork(t *testing.T) {
 	if _, err := exec.LookPath("bwrap"); err != nil {
 		t.Skip(err)
@@ -141,7 +151,7 @@ func TestGrokJailNetGrantAllowlistsEgress(t *testing.T) {
 			_ = c.Close()
 		}
 	}()
-	proxy, err := sandbox.StartHTTPAllowProxy(t.TempDir(), sandbox.EgressConfig{
+	proxy, err := sandbox.StartHTTPAllowProxy(shortTempDir(t), sandbox.EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("192.0.2.10")}, nil
@@ -226,7 +236,7 @@ func TestGrokJailReachesCredentialProxy(t *testing.T) {
 		t.Skip(err)
 	}
 	const gate = "unit-jail-gate-value1"
-	proxyDir := t.TempDir()
+	proxyDir := shortTempDir(t)
 	sockPath := filepath.Join(proxyDir, "sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {

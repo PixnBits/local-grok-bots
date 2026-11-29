@@ -8,10 +8,52 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 )
+
+func TestListenUnixPathTooLong(t *testing.T) {
+	p, err := New(Config{
+		Repos:   []string{"acme/widgets"},
+		Token:   func() (string, error) { return "tok", nil },
+		GitBase: "http://127.0.0.1",
+		APIBase: "http://127.0.0.1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	err = p.ListenUnix(longSocketParent(t))
+	if err == nil || !strings.Contains(err.Error(), "socket path is too long") || strings.Contains(err.Error(), "not available") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func longSocketParent(t *testing.T) string {
+	t.Helper()
+	base, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	parent := filepath.Join(base, strings.Repeat("a", 90))
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return parent
+}
+
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
 
 func gitBasic(tok string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))
@@ -217,7 +259,7 @@ func TestProxyTCPGateAndUnixSocket(t *testing.T) {
 		t.Fatalf("gate %d", res.StatusCode)
 	}
 
-	if err := p.ListenUnix(t.TempDir()); err != nil {
+	if err := p.ListenUnix(shortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(p.Sock())
@@ -272,7 +314,7 @@ func TestReadProxyRefusesWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	if err := p.ListenUnix(t.TempDir()); err != nil {
+	if err := p.ListenUnix(shortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	client := &http.Client{Transport: &http.Transport{
@@ -379,7 +421,7 @@ func TestReadProxyRefusesWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writeProxy.Close()
-	if err := writeProxy.ListenUnix(t.TempDir()); err == nil {
+	if err := writeProxy.ListenUnix(shortTempDir(t)); err == nil {
 		t.Fatal("write proxy listened on a unix socket")
 	}
 	base, err := writeProxy.ListenTCP()

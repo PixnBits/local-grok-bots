@@ -21,6 +21,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func TestRunningDaemonEnvironOmitsSecrets(t *testing.T) {
 	dir := t.TempDir()
 	bin := buildDaemon(t)
@@ -256,7 +266,7 @@ func TestReadReadyAuthChecksPipeAndNonce(t *testing.T) {
 	if _, _, err := readReadyAuth(nonce + "." + strconv.Itoa(int(f.Fd()))); err == nil {
 		t.Fatal("regular file was accepted")
 	}
-	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "sock"))
+	ln, err := net.Listen("unix", filepath.Join(shortTempDir(t), "sock"))
 	if err != nil {
 		t.Fatal(err)
 	}

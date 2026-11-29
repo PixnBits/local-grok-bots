@@ -25,7 +25,7 @@ func TestOnPushEndFollowsOnPush(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var seq []string
 			done := make(chan struct{})
-			path := filepath.Join(t.TempDir(), "push.sock")
+			path := filepath.Join(shortTempDir(t), "push.sock")
 			srv, err := startPush(context.Background(), path, func(context.Context, string, []string) PushResult {
 				seq = append(seq, "push")
 				if tc.name == "error" {
@@ -77,7 +77,7 @@ func TestOnPushEndFollowsOnPush(t *testing.T) {
 		started := make(chan struct{}, 1)
 		ended := make(chan struct{}, 1)
 		pushed := make(chan struct{}, 1)
-		path := filepath.Join(t.TempDir(), "push.sock")
+		path := filepath.Join(shortTempDir(t), "push.sock")
 		srv, err := startPush(context.Background(), path, func(context.Context, string, []string) PushResult {
 			pushed <- struct{}{}
 			return PushResult{Code: 0}

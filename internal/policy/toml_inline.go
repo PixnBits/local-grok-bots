@@ -2,9 +2,10 @@ package policy
 
 import "fmt"
 
-// rejectTOML11Inline rejects inline-table syntax that TOML 1.0 does not allow.
-// A trailing comma, a newline, or a comment is an error unless it sits inside
-// a string or an array value. Array trailing commas are allowed.
+// rejectTOML11Inline rejects inline-table syntax and basic-string escapes
+// that TOML 1.0 does not allow. A trailing comma, a newline, or a comment
+// is an error unless it sits inside a string or an array value. Array
+// trailing commas are allowed. TOML 1.0 string escapes only.
 func rejectTOML11Inline(body []byte) error {
 	i := 0
 	for i < len(body) {
@@ -289,27 +290,38 @@ func skipString(body []byte, i int) (int, error) {
 	if i+2 < len(body) && body[i+1] == q && body[i+2] == q {
 		return skipMultiline(body, i+3, q)
 	}
-	return skipSimple(body, i+1, q), nil
+	return skipSimple(body, i+1, q)
 }
 
-func skipSimple(body []byte, i int, q byte) int {
+// rejectBasicHexEscape rejects \x. TOML 1.0 string escapes only.
+func rejectBasicHexEscape(esc byte) error {
+	if esc == 'x' {
+		return fmt.Errorf("toml: basic string hex escape")
+	}
+	return nil
+}
+
+func skipSimple(body []byte, i int, q byte) (int, error) {
 	for i < len(body) {
 		if q == '"' && body[i] == '\\' {
 			if i+1 >= len(body) {
-				return len(body)
+				return len(body), nil
+			}
+			if err := rejectBasicHexEscape(body[i+1]); err != nil {
+				return 0, err
 			}
 			i += 2
 			continue
 		}
 		if body[i] == q {
-			return i + 1
+			return i + 1, nil
 		}
 		if body[i] == '\n' || body[i] == '\r' {
-			return i
+			return i, nil
 		}
 		i++
 	}
-	return i
+	return i, nil
 }
 
 func skipMultiline(body []byte, i int, q byte) (int, error) {
@@ -317,6 +329,9 @@ func skipMultiline(body []byte, i int, q byte) (int, error) {
 		if q == '"' && body[i] == '\\' {
 			if i+1 >= len(body) {
 				return len(body), nil
+			}
+			if err := rejectBasicHexEscape(body[i+1]); err != nil {
+				return 0, err
 			}
 			i += 2
 			continue

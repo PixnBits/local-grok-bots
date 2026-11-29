@@ -14,7 +14,7 @@ import (
 )
 
 func TestEgressAuditRecordOmitsRequest(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	app := newCLIApp(t, dir, writeCLIPolicy(t, dir))
 	logPath := filepath.Join(dir, "audit.log")
 	lg, err := audit.Open(logPath)

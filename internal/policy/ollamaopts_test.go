@@ -157,6 +157,12 @@ think = true
 	check(p, "m", &no, 5505, &yes, 6606, &no, 5505)
 	check(p, "m", nil, 0, &yes, 6606, &yes, 6606)
 	check(p, "m", nil, 0, nil, 0, nil, 0)
+
+	// Managed default think blocks the local default. No per-model think.
+	write(managedPath, "[ollama]\nthink = false\n")
+	write(localPath, "[ollama]\nthink = true\n")
+	p = load()
+	check(p, "m", nil, 0, nil, 0, &no, 0)
 }
 
 func TestOllamaNumCtxRejected(t *testing.T) {

@@ -16,7 +16,7 @@ import (
 )
 
 func TestGrokNetGrantAttachesEgressBridge(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	app := newCLIApp(t, dir, writeCLIPolicy(t, dir))
 	ws := filepath.Join(dir, "ws")
 	if err := os.MkdirAll(ws, 0o755); err != nil {
@@ -62,7 +62,7 @@ func TestGrokNetGrantAttachesEgressBridge(t *testing.T) {
 }
 
 func TestGrokEgressBridgeAuditsDeniedLiteral(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	app := newCLIApp(t, dir, writeCLIPolicy(t, dir))
 	logPath := filepath.Join(dir, "audit.log")
 	lg, err := audit.Open(logPath)

@@ -121,10 +121,22 @@ func armAdmin(app *App) string {
 	return testAdminToken
 }
 
+// shortTempDir is a directory under /tmp for pathname unix sockets.
+// A long TMPDIR plus a test name can exceed sun_path.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func newApp(t *testing.T, dir string, m model.Client) *App {
 	t.Helper()
 	if dir == "" {
-		dir = t.TempDir()
+		dir = shortTempDir(t)
 	}
 	if err := chmodDataDir(dir); err != nil {
 		t.Fatal(err)

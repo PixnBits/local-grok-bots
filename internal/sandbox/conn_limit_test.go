@@ -20,7 +20,7 @@ func TestHTTPAllowConnectionLimit(t *testing.T) {
 	var records atomic.Int32
 	var busyAudit atomic.Int32
 	var busyRecord atomic.Int32
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"example.com"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -150,7 +150,7 @@ func TestHTTPAllowConnectionLimit(t *testing.T) {
 }
 
 func TestSpliceProxyConnectionLimit(t *testing.T) {
-	sock := t.TempDir() + "/proxy.sock"
+	sock := shortTempDir(t) + "/proxy.sock"
 	dialed := make(chan struct{}, 1)
 	p, err := startProxy(context.Background(), sock, []string{"net"}, []string{"example.com"}, nil, func(context.Context, string, string) (net.Conn, error) {
 		select {

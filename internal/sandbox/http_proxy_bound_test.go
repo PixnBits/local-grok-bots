@@ -117,7 +117,7 @@ func TestHTTPAllowDenyAuditRateLimited(t *testing.T) {
 
 func startBoundProxy(t *testing.T, cfg EgressConfig) *HTTPAllow {
 	t.Helper()
-	p, err := StartHTTPAllowProxy(t.TempDir(), cfg)
+	p, err := StartHTTPAllowProxy(shortTempDir(t), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestHTTPAllowPlainHTTPReleasesSlot(t *testing.T) {
 		_, _ = io.WriteString(w, "ok")
 	}))
 	defer srv.Close()
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -258,7 +258,7 @@ func TestHTTPAllowCloseClosesUpstreams(t *testing.T) {
 	}
 	srv.Start()
 	defer srv.Close()
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -449,7 +449,7 @@ func TestHTTPAllowPlainHTTPExpectContinue(t *testing.T) {
 		_, _ = w.Write(b)
 	}))
 	defer srv.Close()
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"allowed.test"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil

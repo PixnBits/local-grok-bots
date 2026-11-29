@@ -535,7 +535,8 @@ func startBrokerClaude(t *testing.T, hook, broker string) brokerHarness {
 	t.Helper()
 	// The per-bot socket path has to fit in a Unix sun_path (108 bytes).
 	// t.TempDir includes the test name and is too long for that.
-	dir, err := os.MkdirTemp("", "lgbp")
+	// /tmp keeps the path short when TMPDIR is long.
+	dir, err := os.MkdirTemp("/tmp", "lgbp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +627,7 @@ func runClaudeTurn(t *testing.T, opt claudeTurn) brokerRun {
 	dir := opt.dataDir
 	if dir == "" {
 		var err error
-		dir, err = os.MkdirTemp("", "lgbp")
+		dir, err = os.MkdirTemp("/tmp", "lgbp")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -548,7 +548,7 @@ func TestEgressDoesNotStripServerTools(t *testing.T) {
 		got = string(b)
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	})
-	eg, err := StartEgress(t.TempDir(), []string{"api.test"}, nil, "real-token-value", trip)
+	eg, err := StartEgress(shortTempDir(t), []string{"api.test"}, nil, "real-token-value", trip)
 	if err != nil {
 		t.Fatal(err)
 	}

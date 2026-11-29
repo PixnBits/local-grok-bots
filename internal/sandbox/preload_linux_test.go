@@ -20,7 +20,7 @@ func TestPreloadHandshakeTimesOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	so := filepath.Join(dir, "preload.so")
 	if err := os.WriteFile(so, body, 0o755); err != nil {
 		t.Fatal(err)

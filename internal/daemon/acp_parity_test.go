@@ -67,7 +67,7 @@ type acpFix struct {
 
 func prepareACP(t *testing.T, mode string, pol policy.Policy) *acpFix {
 	t.Helper()
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	installFakeGrok(t, dir)
 	f := &acpFix{
 		t:         t,
