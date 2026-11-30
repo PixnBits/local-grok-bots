@@ -235,11 +235,14 @@ type App struct {
 	// loginChecked holds bot ids whose Claude login source was recorded.
 	loginChecked sync.Map
 	loops        map[string]*loopState
-	resume       map[string]resumeHold
-	pending      map[string][]model.Message
-	activity     map[string]time.Time
-	closing      bool
-	wg           sync.WaitGroup
+	// resumeWait is the run whose hook wait was cleared and whose next
+	// git_push or create_pr card should take that wait. Empty otherwise.
+	resumeWait map[string]string
+	resume     map[string]resumeHold
+	pending    map[string][]model.Message
+	activity   map[string]time.Time
+	closing    bool
+	wg         sync.WaitGroup
 	// jobs are live background shells. jobWait unblocks a mid-job approval.
 	// jobEarly is a decision that arrived before the waiter was published.
 	jobsMu   sync.Mutex
@@ -456,7 +459,11 @@ func New(cfg config.Config, m model.Client) (*App, error) {
 	}
 	a.perm = permission.New(permission.Options{
 		Publish: func(runID, event string, payload any) {
-			if event == "permission_decision" {
+			switch event {
+			case "permission_request":
+				a.retargetForceAsk(payload)
+			case "permission_decision":
+				a.releaseForceAsk(payload)
 				a.recordPermission(payload)
 			}
 			a.bus.Publish(runID, event, payload)

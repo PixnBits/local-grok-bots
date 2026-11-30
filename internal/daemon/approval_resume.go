@@ -672,6 +672,11 @@ func (a *App) resumeApproved(ck checkpoint) {
 		a.broker.DropFreshApproval(ck.BotID, ck.SessionID, ck.Pending.InputHash, ck.Cwd, ck.PendingID)
 		return
 	}
+	// The loop has already dropped this run id. Put it back and clear the
+	// hook wait before the saved call runs, so a later card is not left
+	// pointing at an approval that already finished.
+	a.attachResumeRun(ck.BotID, ck.RunID)
+	a.setResumeWait(ck.BotID, ck.RunID)
 	a.armShellOnce(ck.BotID, ck.PendingID, cmd, resolved)
 	a.wg.Add(1)
 	go func() {
@@ -697,6 +702,7 @@ func (a *App) prepareResumeCwd(ck *checkpoint) (string, error) {
 
 func (a *App) execSavedCall(ck checkpoint) {
 	defer a.clearShellOnce(ck.BotID, ck.PendingID)
+	defer a.setResumeWait(ck.BotID, "")
 	bot, err := a.st.GetBot(ck.BotID)
 	if err != nil {
 		a.failApproval(ck, "approval refused")
@@ -715,7 +721,117 @@ func (a *App) execSavedCall(ck checkpoint) {
 	a.saveResult(ck.PendingID, body)
 	argJSON, _ := json.Marshal(redactValue(ck.ToolArgs))
 	_ = a.st.AddRunTool(ck.RunID, ck.BotID, callRecord(ck.ToolName, argJSON, body, terr))
+	// Drop the resume marker before the model loop starts, so a later card
+	// in that loop does not take over the run wait.
+	a.setResumeWait(ck.BotID, "")
 	a.continueApproval(ck, body, "approve")
+}
+
+// attachResumeRun clears a hook wait and keeps this run id visible while
+// the saved call runs, before the model loop is started again.
+func (a *App) attachResumeRun(botID, runID string) {
+	if a == nil || runID == "" {
+		return
+	}
+	a.rtMu.Lock()
+	st := a.loops[botID]
+	if st == nil {
+		st = &loopState{}
+		if a.loops == nil {
+			a.loops = map[string]*loopState{}
+		}
+		a.loops[botID] = st
+	}
+	st.gen++
+	if st.gen == 0 {
+		st.gen = 1
+	}
+	st.running = true
+	st.runID = runID
+	a.rtMu.Unlock()
+	if a.st != nil {
+		_, _ = a.st.ResumeRun(runID)
+	}
+}
+
+func (a *App) setResumeWait(botID, runID string) {
+	if a == nil || botID == "" {
+		return
+	}
+	a.rtMu.Lock()
+	defer a.rtMu.Unlock()
+	if a.resumeWait == nil {
+		a.resumeWait = map[string]string{}
+	}
+	if runID == "" {
+		delete(a.resumeWait, botID)
+		return
+	}
+	a.resumeWait[botID] = runID
+}
+
+func (a *App) resumeWaitRun(botID string) string {
+	if a == nil {
+		return ""
+	}
+	a.rtMu.Lock()
+	defer a.rtMu.Unlock()
+	if a.resumeWait == nil {
+		return ""
+	}
+	return a.resumeWait[botID]
+}
+
+func forceAskTool(tool string) bool {
+	return tool == "git_push" || tool == "create_pr"
+}
+
+func permCardFields(payload any) (id, runID, botID, tool string, ok bool) {
+	m, isMap := payload.(map[string]any)
+	if !isMap {
+		return "", "", "", "", false
+	}
+	id, _ = m["id"].(string)
+	runID, _ = m["run_id"].(string)
+	botID, _ = m["bot_id"].(string)
+	tool, _ = m["tool"].(string)
+	return id, runID, botID, tool, id != ""
+}
+
+// retargetForceAsk points a resumed run at a git_push or create_pr card.
+// An ordinary in-loop ask is left alone.
+func (a *App) retargetForceAsk(payload any) {
+	if a == nil || a.st == nil {
+		return
+	}
+	id, runID, botID, tool, ok := permCardFields(payload)
+	if !ok || !forceAskTool(tool) || runID == "" || strings.HasPrefix(runID, "job:") {
+		return
+	}
+	if a.resumeWaitRun(botID) != runID {
+		return
+	}
+	run, err := a.st.GetRun(runID)
+	if err != nil || run.Status != "running" || run.BotID != botID {
+		return
+	}
+	_, _ = a.st.SuspendRun(runID, id, run.WaitingSeq+1, run.WaitingSeq)
+}
+
+// releaseForceAsk clears the wait when that card is decided.
+func (a *App) releaseForceAsk(payload any) {
+	if a == nil || a.st == nil {
+		return
+	}
+	id, runID, _, tool, ok := permCardFields(payload)
+	if !ok || !forceAskTool(tool) || runID == "" || strings.HasPrefix(runID, "job:") {
+		return
+	}
+	run, err := a.st.GetRun(runID)
+	if err != nil || run.Status != "waiting" || run.WaitingPendingID != id {
+		return
+	}
+	_, _ = a.st.ResumeRun(runID)
 }
 
 func (a *App) continueApproval(ck checkpoint, body, scope string) {
