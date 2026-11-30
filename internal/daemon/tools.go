@@ -51,7 +51,7 @@ func schemaObj(props map[string]any, req ...string) map[string]any {
 
 // runShellDescOff is the run_shell description used when background jobs
 // are off. It matches the tool list from before jobs existed.
-const runShellDescOff = "Run a shell command inside the workspace jail and return its output. Paths outside the workspace are rejected. Network and SSH fail unless the user granted them. git push is an approval: the jail does not send it, and the daemon sends it only after the approval card."
+const runShellDescOff = "Run a shell command inside the workspace jail and return its output. Paths outside the workspace are rejected. Network and SSH fail unless the user granted them. git push is an approval: the jail does not send it, and the daemon sends it only after the approval card. TMPDIR is /work/.tmp in the workspace and is kept between commands."
 
 // toolDefs is the tool list when background jobs are off.
 func toolDefs() []model.Tool {
@@ -124,7 +124,7 @@ func toolDefsOn() []model.Tool {
 			}, "path", "old_string")},
 		{Name: "delete_file", Description: "Delete one regular file inside the workspace. Directories and symlinks are refused.",
 			Parameters: schemaObj(map[string]any{"path": prop("string", "Path relative to the workspace. Example: \"notes/old.md\".")}, "path")},
-		{Name: "run_shell", Description: "Run a shell command inside the workspace jail and return its output. Paths outside the workspace are rejected. Network and SSH fail unless the user granted them. git push is an approval: the jail does not send it, and the daemon sends it only after the approval card. A command still running at the shell timeout keeps going in the background. Pass background true to background it immediately. stop_job ends that job. The log is .lgb/jobs/<id>.log.",
+		{Name: "run_shell", Description: "Run a shell command inside the workspace jail and return its output. Paths outside the workspace are rejected. Network and SSH fail unless the user granted them. git push is an approval: the jail does not send it, and the daemon sends it only after the approval card. TMPDIR is /work/.tmp in the workspace and is kept between commands. A command still running at the shell timeout keeps going in the background. Pass background true to background it immediately. stop_job ends that job. The log is .lgb/jobs/<id>.log.",
 			Parameters: schemaObj(map[string]any{
 				"command":    prop("string", "A bash command line. Example: \"ls -la && go version\"."),
 				"background": prop("boolean", "Start in the background and return a job id. Omit to wait until the shell timeout. Example: true."),

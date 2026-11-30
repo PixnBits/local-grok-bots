@@ -483,10 +483,15 @@ func prepare(ctx context.Context, req Request, ws string) (*prepared, error) {
 		}
 	}
 
+	// /tmp in the jail is a fresh tmpfs for this command. TMPDIR stays in
+	// the workspace so a later command still sees the same directory.
+	if err := ensureJailTmp(ws); err != nil {
+		return nil, err
+	}
 	p.env = []string{
 		"PATH=" + jailPATH(),
 		"HOME=/work",
-		"TMPDIR=/tmp",
+		"TMPDIR=/work/.tmp",
 		"PWD=" + jailDir,
 		"LANG=C.UTF-8",
 		"GIT_CONFIG_GLOBAL=/dev/null",
@@ -519,6 +524,23 @@ func prepare(ctx context.Context, req Request, ws string) (*prepared, error) {
 	}
 	ok = true
 	return p, nil
+}
+
+// ensureJailTmp creates the workspace directory the jail sees as /work/.tmp.
+// A symlink or a non-directory is refused so the path stays inside the workspace.
+func ensureJailTmp(ws string) error {
+	dir := filepath.Join(ws, ".tmp")
+	st, err := os.Lstat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return os.Mkdir(dir, 0o700)
+		}
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return fmt.Errorf("workspace temp dir is not available")
+	}
+	return nil
 }
 
 func dropEnvKeys(env []string, keys ...string) []string {
