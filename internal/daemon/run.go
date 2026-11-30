@@ -323,9 +323,8 @@ func (a *App) execute(botID, runID string) {
 				return
 			}
 			payload := map[string]any{"name": tc.Name, "ok": terr == nil}
-			body := result
+			body := toolResultBody(result, terr)
 			if terr != nil {
-				body = terr.Error()
 				payload["ok"] = false
 			}
 			payload["result_or_error"] = clip(body, 4000)
@@ -585,7 +584,7 @@ func (e *toolDeniedError) Error() string {
 }
 
 func callRecord(name string, args json.RawMessage, body string, terr error) store.ToolRecord {
-	rec := store.ToolRecord{Kind: "call", Name: name, Arguments: args, OK: terr == nil, Result: clip(body, 4000)}
+	rec := store.ToolRecord{Kind: "call", Name: name, Arguments: args, OK: terr == nil, Result: clip(audit.RedactText(body), 4000)}
 	var denied *toolDeniedError
 	if errors.As(terr, &denied) {
 		rec.OK = false

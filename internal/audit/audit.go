@@ -29,7 +29,7 @@ type Logger struct {
 }
 
 var (
-	userinfo    = regexp.MustCompile(`://[^/\s:]+:[^/\s@]+@`)
+	userinfo    = regexp.MustCompile(`://[^/\s@]+@`)
 	secretKV    = regexp.MustCompile(`(?i)\b(XAI_API_KEY|ANTHROPIC_API_KEY|SSH_AUTH_SOCK|AUTHORIZATION|PROXY_AUTHORIZATION)=([^\s]+)`)
 	secretKeyRe = regexp.MustCompile(`(?i)(token|secret|password|passwd|api[_-]?key|authorization|credential|bearer)`)
 	// sk-ant- allows hyphen and underscore segments (api03, admin01, oat01).
@@ -128,7 +128,7 @@ func (l *Logger) Close() error {
 	return fn()
 }
 
-// Redact hides proxy passwords and known secret assignments.
+// Redact hides URL userinfo and known secret assignments.
 func Redact(s string) string {
 	s = userinfo.ReplaceAllString(s, "://redacted@")
 	return secretKV.ReplaceAllString(s, "$1=redacted")

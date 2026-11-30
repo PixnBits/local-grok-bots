@@ -714,10 +714,7 @@ func (a *App) execSavedCall(ck checkpoint) {
 		a.failApproval(ck, "approval refused")
 		return
 	}
-	body := result
-	if terr != nil {
-		body = terr.Error()
-	}
+	body := toolResultBody(result, terr)
 	a.saveResult(ck.PendingID, body)
 	argJSON, _ := json.Marshal(redactValue(ck.ToolArgs))
 	_ = a.st.AddRunTool(ck.RunID, ck.BotID, callRecord(ck.ToolName, argJSON, body, terr))
@@ -838,6 +835,7 @@ func (a *App) continueApproval(ck checkpoint, body, scope string) {
 	if a == nil || a.st == nil {
 		return
 	}
+	body = audit.RedactText(body)
 	msgs := append(cloneMsgs(ck.Messages), model.Message{Role: "tool", ToolName: ck.ToolName, Content: body})
 	a.rtMu.Lock()
 	defer a.rtMu.Unlock()
