@@ -559,7 +559,8 @@ CREATE TABLE IF NOT EXISTS runs (
   error_code TEXT NOT NULL DEFAULT '',
   stop_reason TEXT NOT NULL DEFAULT '',
   waiting_pending_id TEXT NOT NULL DEFAULT '',
-  waiting_seq INTEGER NOT NULL DEFAULT 0
+  waiting_seq INTEGER NOT NULL DEFAULT 0,
+  tool_rounds_used INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_runs_bot ON runs(bot_id, started_at);
 CREATE TABLE IF NOT EXISTS run_tools (
@@ -689,6 +690,7 @@ func (s *Store) evolve() error {
 		{"bots", "num_ctx", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "error_code", "TEXT NOT NULL DEFAULT ''"},
 		{"runs", "stop_reason", "TEXT NOT NULL DEFAULT ''"},
+		{"runs", "tool_rounds_used", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.col)
@@ -1947,6 +1949,35 @@ func (s *Store) MarkRunInput(runID, ts string) error {
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`UPDATE runs SET input_through=? WHERE id=? AND (input_through IS NULL OR input_through < ?)`, ts, runID, ts)
 	return err
+}
+
+// ToolRoundsUsed is how many model rounds this run has already started.
+// A resume reads it so the cap does not start over.
+func (s *Store) ToolRoundsUsed(id string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int
+	err := s.db.QueryRow(`SELECT tool_rounds_used FROM runs WHERE id=?`, id).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return n, err
+}
+
+// SetToolRoundsUsed records rounds already started. A missing run is an error
+// so the caller can stop instead of continuing without a count.
+func (s *Store) SetToolRoundsUsed(id string, n int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE runs SET tool_rounds_used=? WHERE id=?`, n, id)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) CreateRun(botID string) (Run, error) {
