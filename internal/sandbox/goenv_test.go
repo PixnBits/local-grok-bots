@@ -275,6 +275,151 @@ func TestJailGoCacheSymlinkAncestor(t *testing.T) {
 	}
 }
 
+func TestJailGoModuleHosts(t *testing.T) {
+	ws := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	prep := func(req Request) *prepared {
+		t.Helper()
+		req.Workspace = ws
+		req.Command = "true"
+		p, err := prepare(ctx, req, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(p.close)
+		return p
+	}
+	detailOf := func(p *prepared) string {
+		t.Helper()
+		for _, ev := range p.extra {
+			if ev.Kind == "jail_go_env" {
+				return ev.Detail
+			}
+		}
+		t.Fatal("missing jail_go_env")
+		return ""
+	}
+
+	both := prep(Request{
+		NetAllow: []string{"Proxy.Golang.Org.", "SUM.GOLANG.ORG", "github.com"},
+		GoProxy:  "off",
+	})
+	if !envHas(both.env, "GOPROXY=https://proxy.golang.org") || !envHas(both.env, "GOSUMDB=sum.golang.org") {
+		t.Fatal(strings.Join(both.env, "\n"))
+	}
+	if line := envLine(both.env, "GOFLAGS"); line != "GOFLAGS=" {
+		t.Fatalf("flags %q", line)
+	}
+	bothDetail := detailOf(both)
+	if strings.Contains(bothDetail, "net_allow missing") || !strings.Contains(bothDetail, "GOPROXY=https://proxy.golang.org") || !strings.Contains(bothDetail, "GOSUMDB=sum.golang.org") {
+		t.Fatal(bothDetail)
+	}
+
+	forced := prep(Request{
+		NetAllow: []string{"proxy.golang.org", "sum.golang.org"},
+		GoProxy:  "https://a.example",
+	})
+	if !envHas(forced.env, "GOPROXY=https://proxy.golang.org") || !envHas(forced.env, "GOSUMDB=sum.golang.org") {
+		t.Fatal(strings.Join(forced.env, "\n"))
+	}
+
+	onlyProxy := prep(Request{NetAllow: []string{"proxy.golang.org"}})
+	if !envHas(onlyProxy.env, "GOPROXY=off") || !envHas(onlyProxy.env, "GOSUMDB=off") {
+		t.Fatal(strings.Join(onlyProxy.env, "\n"))
+	}
+	if strings.Contains(strings.Join(onlyProxy.env, "\n"), "proxy.golang.org") || strings.Contains(strings.Join(onlyProxy.env, "\n"), "sum.golang.org") {
+		t.Fatal(strings.Join(onlyProxy.env, "\n"))
+	}
+	onlyProxyDetail := detailOf(onlyProxy)
+	if !strings.Contains(onlyProxyDetail, "net_allow missing sum.golang.org") || strings.Contains(onlyProxyDetail, "proxy.golang.org") {
+		t.Fatal(onlyProxyDetail)
+	}
+
+	onlySum := prep(Request{NetAllow: []string{"sum.golang.org"}})
+	if !envHas(onlySum.env, "GOPROXY=off") || !envHas(onlySum.env, "GOSUMDB=off") {
+		t.Fatal(strings.Join(onlySum.env, "\n"))
+	}
+	onlySumDetail := detailOf(onlySum)
+	if !strings.Contains(onlySumDetail, "net_allow missing proxy.golang.org") || strings.Contains(onlySumDetail, "sum.golang.org") {
+		t.Fatal(onlySumDetail)
+	}
+
+	kept := prep(Request{GoProxy: "https://a.example", NetAllow: []string{"proxy.golang.org"}})
+	if !envHas(kept.env, "GOPROXY=https://a.example") || !envHas(kept.env, "GOSUMDB=off") {
+		t.Fatal(strings.Join(kept.env, "\n"))
+	}
+	if strings.Contains(detailOf(kept), "net_allow missing") {
+		t.Fatal(detailOf(kept))
+	}
+
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Fatal("go is not installed")
+	}
+	runWrap := func(p *prepared, env []string, args ...string) string {
+		t.Helper()
+		wrapSrc := ""
+		for _, m := range p.mounts {
+			if m.Dst == "/lgb/bin/go" {
+				continue
+			}
+			b, err := os.ReadFile(m.Src)
+			if err != nil {
+				continue
+			}
+			text := string(b)
+			if strings.HasPrefix(text, "#!/bin/sh") && strings.Contains(text, "GOENV=off") && strings.Contains(text, "/lgb/bin/go") {
+				wrapSrc = text
+				break
+			}
+		}
+		if wrapSrc == "" {
+			t.Fatal("go wrapper was not installed")
+		}
+		real, err := exec.LookPath("go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		real, err = filepath.Abs(real)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapSrc = strings.ReplaceAll(wrapSrc, "/lgb/bin/go", real)
+		wrap := filepath.Join(t.TempDir(), "go")
+		if err := os.WriteFile(wrap, []byte(wrapSrc), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, wrap, args...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go env: %v\n%s", err, out)
+		}
+		return strings.TrimRight(string(out), "\n")
+	}
+	prefix := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"GOPROXY=https://prefix.example",
+		"GOTOOLCHAIN=auto",
+		"GOFLAGS=-mod=mod",
+		"GOSUMDB=off",
+	}
+	got := runWrap(both, prefix, "env", "GOPROXY", "GOTOOLCHAIN", "GOFLAGS", "GOSUMDB")
+	if got != "https://proxy.golang.org\nlocal\n\nsum.golang.org" {
+		t.Fatalf("wrapper env:\n%q", got)
+	}
+	denied := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"GOPROXY=https://proxy.golang.org",
+		"GOSUMDB=sum.golang.org",
+		"GOFLAGS=-mod=mod",
+	}
+	got = runWrap(onlyProxy, denied, "env", "GOPROXY", "GOTOOLCHAIN", "GOFLAGS", "GOSUMDB")
+	if got != "off\nlocal\n\noff" {
+		t.Fatalf("wrapper kept a prefix:\n%q", got)
+	}
+}
+
 func goEnvEphemeral(extra []Event) bool {
 	for _, ev := range extra {
 		if ev.Kind == "jail_go_env" && ev.Notice == "Go build cache is ephemeral for this command" && strings.Contains(ev.Detail, "cache=ephemeral") {

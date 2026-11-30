@@ -77,6 +77,8 @@ type Request struct {
 	// created under it when the path stays outside the workspace.
 	// GoProxy, GoToolchain, and GoFlags are the already-narrowed policy
 	// values. Empty uses GOPROXY=off, GOTOOLCHAIN=local, and no GOFLAGS.
+	// When NetAllow lists both proxy.golang.org and sum.golang.org, the
+	// jail sets the public module proxy and checksum database instead.
 	BotGoRoot   string
 	GoProxy     string
 	GoToolchain string
