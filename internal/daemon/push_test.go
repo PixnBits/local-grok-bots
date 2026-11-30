@@ -902,8 +902,8 @@ func TestGitPushAuthorRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	ada := []string{
-		"GIT_AUTHOR_NAME=Ada", "GIT_AUTHOR_EMAIL=Ada@users.noreply",
-		"GIT_COMMITTER_NAME=Ada", "GIT_COMMITTER_EMAIL=Ada@users.noreply",
+		"GIT_AUTHOR_NAME=Ada", "GIT_AUTHOR_EMAIL=Ada@users.noreply.github.com",
+		"GIT_COMMITTER_NAME=Ada", "GIT_COMMITTER_EMAIL=Ada@users.noreply.github.com",
 	}
 	human := []string{
 		"GIT_AUTHOR_NAME=Human", "GIT_AUTHOR_EMAIL=human@example.com",

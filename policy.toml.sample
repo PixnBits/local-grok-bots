@@ -346,10 +346,10 @@ conflict_policy = "refuse"
 # repos = ["PixnBits/lgb-pr-scratch"]
 # author_name is optional. Empty uses the bot's name.
 # author_email is a template. {name} is replaced with the commit name.
-# Empty means {name}@users.noreply. A value that fails the charset check
+# Empty means {name}@users.noreply.github.com. A value that fails the charset check
 # disables GitHub.
 # author_name = "ci-bot"
-# author_email = "{name}@users.noreply"
+# author_email = "{name}@users.noreply.github.com"
 
 # [sandbox]
 # Go toolchain for the shell jail. Managed policy sets the ceiling.

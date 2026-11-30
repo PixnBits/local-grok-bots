@@ -105,7 +105,7 @@ func ValidAuthorName(name string) bool {
 }
 
 // CommitAuthor resolves the git identity. policyName overrides the bot name
-// when set. template is expanded with {name}; empty means {name}@users.noreply.
+// when set. template is expanded with {name}; empty means {name}@users.noreply.github.com.
 // A value that fails the charset check returns ErrAuthor and no strings that
 // a shell script could embed.
 func CommitAuthor(botName, policyName, template string) (name, email string, err error) {
@@ -121,7 +121,7 @@ func CommitAuthor(botName, policyName, template string) (name, email string, err
 	}
 	template = strings.TrimSpace(template)
 	if template == "" {
-		template = namePlaceholder + "@users.noreply"
+		template = namePlaceholder + "@users.noreply.github.com"
 	}
 	if !ValidAuthorTemplate(template) {
 		return "", "", ErrAuthor
