@@ -661,6 +661,11 @@ func riskyFlat(full, val string) string {
 	if strings.HasPrefix(full, "alias.") && len(full) > len("alias.") {
 		return "alias"
 	}
+	// pager.<cmd> is a per-command pager, including pager.status=true
+	// and a command value. A bare "pager." key names no command.
+	if strings.HasPrefix(full, "pager.") && len(full) > len("pager.") {
+		return "pager." + full[len("pager."):]
+	}
 	if strings.HasPrefix(full, "gpg.") && strings.HasSuffix(full, ".program") {
 		return "gpg.program"
 	}
@@ -812,8 +817,50 @@ func riskyInText(s string) string {
 	case strings.Contains(low, "alias."):
 		return "alias"
 	default:
+		return riskyPagerText(low)
+	}
+}
+
+// riskyPagerText reports pager.<cmd> inside a config-parameter string.
+// A bare "pager." names no command. A longer token such as notpager.status
+// or foo.pager.status is not this key. core.pager is handled separately.
+func riskyPagerText(low string) string {
+	const mark = "pager."
+	for from := 0; from < len(low); {
+		rel := strings.Index(low[from:], mark)
+		if rel < 0 {
+			return ""
+		}
+		i := from + rel
+		if i > 0 {
+			prev := low[i-1]
+			if pagerCmdByte(prev) || prev == '.' {
+				from = i + len(mark)
+				continue
+			}
+		}
+		cmd := pagerCmdName(low[i+len(mark):])
+		if cmd != "" {
+			return mark + cmd
+		}
+		from = i + len(mark)
+	}
+	return ""
+}
+
+func pagerCmdByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+}
+
+func pagerCmdName(s string) string {
+	n := 0
+	for n < len(s) && pagerCmdByte(s[n]) {
+		n++
+	}
+	if n == 0 {
 		return ""
 	}
+	return s[:n]
 }
 
 // gitHookRisk reports a hook in the git directory that can run.

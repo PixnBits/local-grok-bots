@@ -227,6 +227,44 @@ func TestGolden_ReadonlyGitLogDiffShowAsks(t *testing.T) {
 	}
 }
 
+func TestGolden_ReadonlyPagerStatusAsks(t *testing.T) {
+	// Fresh engine per command. writeGit runs before SnapshotBot, so the
+	// baseline includes the plant and the ask is the live GitRisk scan.
+	// The helper is never executed: the broker only reads the config.
+	cmds := []string{
+		"git status",
+		"cd /work/repo && git status",
+	}
+	t.Run("true", func(t *testing.T) {
+		body := "[core]\n\trepositoryformatversion = 0\n[pager]\n\tstatus = true\n"
+		for _, cmd := range cmds {
+			t.Run(cmd, func(t *testing.T) {
+				e, ws := readonlyPlantedEngine(t, body)
+				wantReadonlyAsk(t, e, ws, cmd)
+			})
+		}
+	})
+	t.Run("command", func(t *testing.T) {
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "pager-status-ran")
+		helper := filepath.Join(dir, "pager-status-helper")
+		mustWrite(t, helper, "#!/bin/sh\ntouch '"+marker+"'\n")
+		if err := os.Chmod(helper, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "[core]\n\trepositoryformatversion = 0\n[pager]\n\tstatus = " + helper + "\n"
+		for _, cmd := range cmds {
+			t.Run(cmd, func(t *testing.T) {
+				e, ws := readonlyPlantedEngine(t, body)
+				wantReadonlyAsk(t, e, ws, cmd)
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Fatalf("pager helper ran: %v", err)
+				}
+			})
+		}
+	})
+}
+
 func TestGolden_ReadonlyGitPlantedRiskAsks(t *testing.T) {
 	plants := []struct {
 		name string
