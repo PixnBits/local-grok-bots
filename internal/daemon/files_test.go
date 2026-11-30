@@ -111,6 +111,70 @@ func TestGolden_NativeFileToolsPerBotRoot(t *testing.T) {
 	}
 }
 
+func TestFileToolsMapJailWorkPath(t *testing.T) {
+	app := newApp(t, "", fakeModel{fn: func(model.ChatRequest) (model.ChatResponse, error) {
+		return model.ChatResponse{Content: "no"}, nil
+	}})
+	bot, err := app.st.CreateBot("IO", "stay", nil, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	root := app.botWorkspace(bot.ID)
+	if _, err := app.dispatchTool(ctx, bot, "write_file", map[string]any{"path": "/work/notes/a.txt", "content": "from-jail"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "notes", "a.txt"))
+	if err != nil || string(got) != "from-jail" {
+		t.Fatalf("mapped write %q %v", got, err)
+	}
+	out, err := app.dispatchTool(ctx, bot, "read_file", map[string]any{"path": "/work/notes/a.txt"})
+	if err != nil || out != "from-jail" {
+		t.Fatalf("mapped read %q %v", out, err)
+	}
+	if _, err := app.dispatchTool(ctx, bot, "edit_file", map[string]any{
+		"path": "/work/notes/a.txt", "old_string": "from-jail", "new_string": "edited",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err = app.dispatchTool(ctx, bot, "read_file", map[string]any{"path": "notes/a.txt"})
+	if err != nil || out != "edited" {
+		t.Fatalf("relative after edit %q %v", out, err)
+	}
+	if _, err := app.dispatchTool(ctx, bot, "delete_file", map[string]any{"path": "/work/notes/a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/work/../" + filepath.Base(filepath.Dir(outside)) + "/secret.txt",
+		"/work/../../etc/passwd",
+		outside,
+		"/etc/passwd",
+	} {
+		out, err = app.dispatchTool(ctx, bot, "read_file", map[string]any{"path": path})
+		if err == nil || strings.Contains(out, "secret-bytes") || strings.Contains(out, "root:") {
+			t.Fatalf("read %s leaked: %v %s", path, err, out)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "leaf")); err != nil {
+		t.Fatal(err)
+	}
+	out, err = app.dispatchTool(ctx, bot, "read_file", map[string]any{"path": "/work/leaf"})
+	if err == nil || strings.Contains(out, "secret-bytes") {
+		t.Fatalf("jail symlink %v %s", err, out)
+	}
+	if _, err := app.dispatchTool(ctx, bot, "write_file", map[string]any{"path": "/work/leaf", "content": "pwn"}); err == nil {
+		t.Fatal("jail symlink write")
+	}
+	b, err := os.ReadFile(outside)
+	if err != nil || string(b) != "secret-bytes" {
+		t.Fatalf("outside changed %q %v", b, err)
+	}
+}
+
 func TestFileToolsRefuseSymlinks(t *testing.T) {
 	app := newApp(t, "", fakeModel{fn: func(model.ChatRequest) (model.ChatResponse, error) {
 		return model.ChatResponse{Content: "no"}, nil
