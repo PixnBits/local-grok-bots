@@ -184,6 +184,79 @@ func TestGolden_ReadonlyTaskGrant(t *testing.T) {
 	}
 }
 
+// readonlyPlantedEngine is a fresh auto-allow engine. writeGit runs
+// before SnapshotBot, so the baseline includes the planted keys and a
+// later ask is the live GitRisk scan, not baseline drift.
+func readonlyPlantedEngine(t *testing.T, body string) (*Engine, string) {
+	t.Helper()
+	e := testEngine(t)
+	ws := t.TempDir()
+	mustWrite(t, filepath.Join(ws, "x"), "x\n")
+	mustWrite(t, filepath.Join(ws, "internal", "a.go"), "package a\nfunc F() {}\n")
+	if err := os.MkdirAll(filepath.Join(ws, "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.SetBotContext("bot", ws, nil)
+	writeGit(t, ws, body)
+	e.SnapshotBot("bot")
+	e.SetAutoAllowReadonly(true)
+	return e, ws
+}
+
+func TestGolden_ReadonlyGitLogDiffShowAsks(t *testing.T) {
+	// Clean workspace: no planted git config, same shape as the status allow.
+	// log, diff, and show stay out of the auto-allow set, including the
+	// form that passes --no-pager, --no-ext-diff, and --no-textconv.
+	cmds := []string{
+		"git log",
+		"git log --patch",
+		"git diff",
+		"git show",
+		"cd /work/repo && git log",
+		"cd /work/repo && git diff",
+		"cd /work/repo && git show",
+		"git --no-pager log --no-ext-diff --no-textconv",
+		"git --no-pager diff --no-ext-diff --no-textconv",
+		"git --no-pager show --no-ext-diff --no-textconv",
+	}
+	for _, cmd := range cmds {
+		t.Run(cmd, func(t *testing.T) {
+			e, ws := readonlyEngine(t, true)
+			wantReadonlyAsk(t, e, ws, cmd)
+		})
+	}
+}
+
+func TestGolden_ReadonlyGitPlantedRiskAsks(t *testing.T) {
+	plants := []struct {
+		name string
+		body string
+	}{
+		{name: "core.pager", body: "[core]\n\trepositoryformatversion = 0\n\tpager = less\n"},
+		{name: "diff.external", body: "[core]\n\trepositoryformatversion = 0\n[diff]\n\texternal = x\n"},
+		{name: "diff.textconv", body: "[core]\n\trepositoryformatversion = 0\n[diff \"x\"]\n\ttextconv = cat\n"},
+		{name: "core.fsmonitor", body: "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = x\n"},
+	}
+	// status rows are the GitRisk/GitReason gate. They stay in the
+	// auto-allow set, so dropping that check in autoReadonlyMatch allows
+	// them. log, diff, and show must ask on the same planted configs.
+	cmds := []string{
+		"git log",
+		"git diff",
+		"git show",
+		"git status",
+		"cd /work/repo && git status",
+	}
+	for _, plant := range plants {
+		for _, cmd := range cmds {
+			t.Run(plant.name+" "+cmd, func(t *testing.T) {
+				e, ws := readonlyPlantedEngine(t, plant.body)
+				wantReadonlyAsk(t, e, ws, cmd)
+			})
+		}
+	}
+}
+
 func TestGolden_WorkRemapCardCopy(t *testing.T) {
 	e, ws := readonlyEngine(t, false)
 	inside := readonlyEval(e, ws, "git config --file /work/x")

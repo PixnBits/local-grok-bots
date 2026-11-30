@@ -127,8 +127,12 @@ func gitReadonlyArgv(argv []string, cwd, workspace string) bool {
 	if !ok {
 		return false
 	}
+	// Only status. log, diff, and show can still start a pager, a
+	// textconv, diff.external, or fsmonitor when those flags are
+	// optional. The shared git tables reject -c, so this file cannot
+	// force core.fsmonitor off.
 	switch sub {
-	case "status", "diff", "log", "show":
+	case "status":
 	default:
 		return false
 	}
