@@ -50,7 +50,7 @@ func TestGitHubCloneUsesCredentialProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := px.ListenUnix(t.TempDir()); err != nil {
+	if err := px.ListenUnix(shortTempDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	defer px.Close()

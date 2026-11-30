@@ -33,7 +33,7 @@ func TestGrokIsolationUsesLoopbackProxy(t *testing.T) {
 	if err := os.WriteFile(real, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	app := newCLIApp(t, dir, writeCLIPolicy(t, dir))
 	app.noGrokProxy = false
 	var gotAuth string
@@ -138,7 +138,7 @@ func TestGrokProxyGateIsPerBotRun(t *testing.T) {
 	if err := os.WriteFile(real, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	app := newCLIApp(t, dir, writeCLIPolicy(t, dir))
 	app.noGrokProxy = false
 	var calls atomic.Int32
@@ -353,7 +353,7 @@ func TestGrokProxyRequestIsAudited(t *testing.T) {
 	if err := os.WriteFile(real, []byte(`{"https://auth.x.ai::x":{"key":"`+marker+`","expires_at":"2099-01-01T00:00:00Z"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	app := newCLIApp(t, dir, writeCLIPolicy(t, dir))
 	app.noGrokProxy = false
 	app.grokTrip = captureTrip(func(r *http.Request) (*http.Response, error) {
@@ -719,7 +719,7 @@ func TestExpiredGrokLoginRefusesProxy(t *testing.T) {
 	if err := os.WriteFile(real, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	app := newCLIApp(t, dir, writeCLIPolicy(t, dir))
 	app.noGrokProxy = false
 	logPath := filepath.Join(dir, "audit.log")

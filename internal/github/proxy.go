@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -297,6 +298,29 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.serve(w, r, false)
 }
 
+// errSocketPathTooLong is a pathname socket path that does not fit.
+var errSocketPathTooLong = errors.New("socket path is too long")
+
+// maxUnixSockPath is the longest pathname a Linux unix socket accepts.
+// sun_path holds 108 bytes including the trailing NUL.
+const maxUnixSockPath = 107
+
+// listenUnixPath binds a pathname socket. A pathname socket path is too long
+// when it does not fit in sun_path.
+func listenUnixPath(sock string) (net.Listener, error) {
+	if len(sock) > maxUnixSockPath {
+		return nil, errSocketPathTooLong
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		if errors.Is(err, syscall.ENAMETOOLONG) || (errors.Is(err, syscall.EINVAL) && len(sock) >= 104) {
+			return nil, errSocketPathTooLong
+		}
+		return nil, err
+	}
+	return ln, nil
+}
+
 // ListenUnix serves on a mode-0600 socket named sock in a 0700 directory
 // under parent. The socket path does not require the TCP gate.
 func (p *Proxy) ListenUnix(parent string) error {
@@ -322,9 +346,12 @@ func (p *Proxy) ListenUnix(parent string) error {
 		return errors.New("github proxy is not available")
 	}
 	sock := filepath.Join(dir, "sock")
-	ln, err := net.Listen("unix", sock)
+	ln, err := listenUnixPath(sock)
 	if err != nil {
 		_ = os.RemoveAll(dir)
+		if errors.Is(err, errSocketPathTooLong) {
+			return errSocketPathTooLong
+		}
 		return errors.New("github proxy is not available")
 	}
 	if err := os.Chmod(sock, 0o600); err != nil {

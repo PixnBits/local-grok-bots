@@ -19,7 +19,7 @@ func TestGitLsRemoteDoesNotHoldStderr(t *testing.T) {
 			t.Skip(bin + " is required")
 		}
 	}
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	sock := filepath.Join(dir, "github.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

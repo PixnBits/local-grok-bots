@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/PixnBits/local-grok-bots/internal/policy"
@@ -88,6 +89,29 @@ const (
 // is refused.
 const maxModelBody = 32 << 20
 
+// errSocketPathTooLong is a pathname socket path that does not fit.
+var errSocketPathTooLong = errors.New("socket path is too long")
+
+// maxUnixSockPath is the longest pathname a Linux unix socket accepts.
+// sun_path holds 108 bytes including the trailing NUL.
+const maxUnixSockPath = 107
+
+// listenUnixPath binds a pathname socket. A pathname socket path is too long
+// when it does not fit in sun_path.
+func listenUnixPath(sock string) (net.Listener, error) {
+	if len(sock) > maxUnixSockPath {
+		return nil, errSocketPathTooLong
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		if errors.Is(err, syscall.ENAMETOOLONG) || (errors.Is(err, syscall.EINVAL) && len(sock) >= 104) {
+			return nil, errSocketPathTooLong
+		}
+		return nil, err
+	}
+	return ln, nil
+}
+
 // StartEgress listens on a unix socket in a private 0700 directory under parent.
 // prefixes nil means policy.DefaultProxyPathPrefix (/v1). An empty non-nil
 // list allows no path. trip, when set, replaces the outbound transport (tests).
@@ -134,9 +158,12 @@ func StartEgress(parent string, hosts, prefixes []string, token string, trip htt
 		return nil, ErrProxyUnavailable
 	}
 	sock := filepath.Join(dir, "sock")
-	ln, err := net.Listen("unix", sock)
+	ln, err := listenUnixPath(sock)
 	if err != nil {
 		_ = os.RemoveAll(dir)
+		if errors.Is(err, errSocketPathTooLong) {
+			return nil, errSocketPathTooLong
+		}
 		return nil, ErrProxyUnavailable
 	}
 	_ = os.Chmod(sock, 0o600)
@@ -679,9 +706,12 @@ func (e *Egress) ListenUnix(parent string) error {
 		return ErrProxyUnavailable
 	}
 	sock := filepath.Join(dir, "sock")
-	ln, err := net.Listen("unix", sock)
+	ln, err := listenUnixPath(sock)
 	if err != nil {
 		_ = os.RemoveAll(dir)
+		if errors.Is(err, errSocketPathTooLong) {
+			return errSocketPathTooLong
+		}
 		return ErrProxyUnavailable
 	}
 	if err := os.Chmod(sock, 0o600); err != nil {

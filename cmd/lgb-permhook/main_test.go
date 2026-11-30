@@ -5,11 +5,22 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
 
 func stdinJSON(cmd string) string {
 	b, err := json.Marshal(map[string]any{
@@ -51,13 +62,13 @@ func assertDeny(t *testing.T, code int, stdout, stderr string) {
 }
 
 func TestGolden_DaemonStopped(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "no-such.sock")
+	sock := filepath.Join(shortTempDir(t), "no-such.sock")
 	code, stdout, stderr := runHook([]string{sock}, stdinJSON("echo hi"))
 	assertDeny(t, code, stdout, stderr)
 }
 
 func TestGolden_DaemonHangPastDeadline(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "hang.sock")
+	sock := filepath.Join(shortTempDir(t), "hang.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +105,7 @@ func TestGolden_GarbageEmptyUnknownOversizedVerdict(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := filepath.Join(t.TempDir(), "s.sock")
+			sock := filepath.Join(shortTempDir(t), "s.sock")
 			ln, err := net.Listen("unix", sock)
 			if err != nil {
 				t.Fatal(err)
@@ -116,7 +127,7 @@ func TestGolden_GarbageEmptyUnknownOversizedVerdict(t *testing.T) {
 }
 
 func TestHookAllowsOnlyExactAllow(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "s.sock")
+	sock := filepath.Join(shortTempDir(t), "s.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

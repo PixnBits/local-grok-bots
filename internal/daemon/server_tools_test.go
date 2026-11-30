@@ -135,7 +135,7 @@ func TestGrokProxyStripsWithPolicy(t *testing.T) {
 	if err := os.WriteFile(real, []byte(login), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	policyPath := filepath.Join(dir, "policy.toml")
 	body := "[backend]\nbackend = \"claude\"\n[timers]\nenabled = true\n[cli]\nserver_tools = [\"web_search\", \"x_search\"]\n"
 	if err := os.WriteFile(policyPath, []byte(body), 0o644); err != nil {

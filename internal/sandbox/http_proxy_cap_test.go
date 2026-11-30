@@ -18,7 +18,7 @@ func TestHTTPAllowHeaderCap(t *testing.T) {
 		var mu sync.Mutex
 		var events []Event
 		var audits []EgressEvent
-		p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+		p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 			Allow: []string{"example.com"},
 			Dial: func(context.Context, string, string) (net.Conn, error) {
 				dialed.Add(1)
@@ -121,7 +121,7 @@ func TestHTTPAllowHeaderCap(t *testing.T) {
 			_, _ = io.WriteString(c, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		}()
 		var dialed atomic.Int32
-		p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+		p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 			Allow: []string{"example.com"},
 			Resolve: func(context.Context, string) ([]net.IP, error) {
 				return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -188,7 +188,7 @@ func TestHTTPAllowBodyLargerThanHeaderCap(t *testing.T) {
 		got <- string(buf)
 		_, _ = io.WriteString(c, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 	}()
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Allow: []string{"example.com"},
 		Resolve: func(context.Context, string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("203.0.113.10")}, nil
@@ -250,7 +250,7 @@ func TestLiteralForbiddenIPAfterAllow(t *testing.T) {
 	var dialed atomic.Int32
 	var mu sync.Mutex
 	var events []Event
-	p, err := StartHTTPAllowProxy(t.TempDir(), EgressConfig{
+	p, err := StartHTTPAllowProxy(shortTempDir(t), EgressConfig{
 		Decide: func(host string, port int) (bool, Event) {
 			return true, Event{Kind: "grant_use", Grant: "net", Host: host}
 		},

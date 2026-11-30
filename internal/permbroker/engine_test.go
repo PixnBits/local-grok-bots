@@ -10,6 +10,16 @@ import (
 	"testing"
 )
 
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func testEngine(t *testing.T) *Engine {
 	t.Helper()
 	e, err := Open(t.TempDir(), nil, nil)
@@ -252,7 +262,7 @@ func (f fixedLevel) Escalate(context.Context, ClassInput) (Level, string) {
 func TestGolden_JailSocketCannotApproveOrCreateRules(t *testing.T) {
 	e := testEngine(t)
 	e.NoteTurn("bot", "sess", "run", "task")
-	sock := filepath.Join(t.TempDir(), "dir", "sock")
+	sock := filepath.Join(shortTempDir(t), "dir", "sock")
 	ln, err := e.Listen("bot", sock)
 	if err != nil {
 		t.Fatal(err)

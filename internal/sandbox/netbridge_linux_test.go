@@ -21,7 +21,7 @@ func TestNetWrapDoesNotRunUntilReady(t *testing.T) {
 	if _, err := exec.LookPath("bwrap"); err != nil {
 		t.Skip("bwrap unavailable")
 	}
-	root := t.TempDir()
+	root := shortTempDir(t)
 	lgb := filepath.Join(root, "lgb")
 	bin := filepath.Join(lgb, "bin")
 	sockDir := filepath.Join(lgb, "sock")

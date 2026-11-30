@@ -85,6 +85,27 @@ func TestTOML11InlineTableFailClosed(t *testing.T) {
 	}
 }
 
+func TestTOML11HexEscapeFailClosed(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"basic-hex", "[backend]\nbackend = \"ollam\\x61\"\n"},
+		{"short-hex", "[backend]\nbackend = \"ollam\\x\"\n"},
+		{"short-one-digit", "[daemon]\nbind = \"\\x6\"\n"},
+		{"bad-hex-digits", "[daemon]\nbind = \"\\xGG\"\n"},
+		{"uppercase-hex", "[backend]\nbackend = \"\\x6Fllama\"\n"},
+		{"multiline-basic", "[backend]\nbackend = \"\"\"ollam\\x61\"\"\"\n"},
+		{"quoted-key", "[daemon]\n\"bi\\x6ed\" = \"127.0.0.1:8\"\n"},
+		{"inline-string", "daemon = { bind = \"127.0.0.\\x31:8\" }\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertUnparseableFailClosed(t, tc.body)
+		})
+	}
+}
+
 func TestParseErrorWarningContainsUnparseable(t *testing.T) {
 	t.Run("classic-typo", func(t *testing.T) {
 		assertUnparseableFailClosed(t, "[daemon\nbind = oops\n")
@@ -278,6 +299,87 @@ func TestTOML10PolicySyntaxStillLoads(t *testing.T) {
 			check: func(t *testing.T, p Policy) {
 				if p.GitHub.AuthorEmail != "{name}@users.noreply" {
 					t.Fatalf("email %#v", p.GitHub.AuthorEmail)
+				}
+			},
+		},
+		{
+			name: "literal-backslash-x",
+			body: "[daemon]\nbind = 'ollam\\x61'\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Bind != `ollam\x61` {
+					t.Fatalf("bind %#v", p.Bind)
+				}
+			},
+		},
+		{
+			name: "literal-multiline-backslash-x",
+			body: "[daemon]\nbind = '''ollam\\x61'''\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Bind != `ollam\x61` {
+					t.Fatalf("bind %#v", p.Bind)
+				}
+			},
+		},
+		{
+			name: "escaped-backslash-then-x",
+			body: "[daemon]\nbind = \"pre\\\\x61\"\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Bind != "pre\\x61" {
+					t.Fatalf("bind %#v", p.Bind)
+				}
+			},
+		},
+		{
+			name: "unicode-escape",
+			body: "[backend]\nbackend = \"ollam\\u0061\"\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Backend != "ollama" {
+					t.Fatalf("backend %#v", p.Backend)
+				}
+			},
+		},
+		{
+			name: "unicode-8-escape",
+			body: "[backend]\nbackend = \"ollam\\U00000061\"\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Backend != "ollama" {
+					t.Fatalf("backend %#v", p.Backend)
+				}
+			},
+		},
+		{
+			name: "basic-newline-escape",
+			body: "[daemon]\nbind = \"a\\nb\"\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Bind != "a\nb" {
+					t.Fatalf("bind %#v", p.Bind)
+				}
+			},
+		},
+		{
+			name: "basic-toml10-escapes",
+			body: "[daemon]\nbind = \"a\\b\\t\\f\\r\\\"\\\\z\"\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Bind != "a\b\t\f\r\"\\z" {
+					t.Fatalf("bind %#v", p.Bind)
+				}
+			},
+		},
+		{
+			name: "multiline-line-ending-backslash",
+			body: "[backend]\nbackend = \"\"\"ollam\\\na\"\"\"\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Backend != "ollama" {
+					t.Fatalf("backend %#v", p.Backend)
+				}
+			},
+		},
+		{
+			name: "hex-only-in-comment",
+			body: "# bind = \"\\x61\"\n[daemon]\nbind = \"127.0.0.1:8\"\n",
+			check: func(t *testing.T, p Policy) {
+				if p.Bind != "127.0.0.1:8" {
+					t.Fatalf("bind %#v", p.Bind)
 				}
 			},
 		},

@@ -4762,7 +4762,7 @@ func r6FakeGit(t *testing.T, path, real, dump, argsPath string) {
 
 func r6ArmBridge(t *testing.T, wrap string) {
 	t.Helper()
-	sockDir := t.TempDir()
+	sockDir := shortTempDir(t)
 	sock := filepath.Join(sockDir, "github.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

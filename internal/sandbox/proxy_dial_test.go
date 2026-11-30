@@ -11,7 +11,7 @@ import (
 
 func TestProxyDialTimeout(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	sock := filepath.Join(dir, "proxy.sock")
 	p, err := startProxy(context.Background(), sock, []string{"net"}, []string{"example.com"}, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
 		<-ctx.Done()

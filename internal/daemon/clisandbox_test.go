@@ -673,7 +673,7 @@ func TestGrokDarwinNetworkIsWarned(t *testing.T) {
 }
 
 func TestGrokNetworkWarnSkipsLinuxAndNetGrant(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	app := newApp(t, dir, nil)
 	app.runner = okRunner{}
 	app.rtMu.Lock()
