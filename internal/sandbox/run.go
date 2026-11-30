@@ -526,21 +526,67 @@ func prepare(ctx context.Context, req Request, ws string) (*prepared, error) {
 	return p, nil
 }
 
+// jailTmpExclude is the info/exclude line that keeps /work/.tmp out of git status.
+const jailTmpExclude = ".tmp/"
+
 // ensureJailTmp creates the workspace directory the jail sees as /work/.tmp.
 // A symlink or a non-directory is refused so the path stays inside the workspace.
+// When the workspace root is a git directory, .tmp/ is added to .git/info/exclude.
 func ensureJailTmp(ws string) error {
 	dir := filepath.Join(ws, ".tmp")
 	st, err := os.Lstat(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return os.Mkdir(dir, 0o700)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				return err
+			}
+			return ignoreJailTmp(ws)
 		}
 		return err
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return fmt.Errorf("workspace temp dir is not available")
 	}
-	return nil
+	return ignoreJailTmp(ws)
+}
+
+// ignoreJailTmp adds .tmp/ to the workspace repo's exclude file. The user's
+// .gitignore is left alone. A workspace that is not a git directory is skipped.
+func ignoreJailTmp(ws string) error {
+	gitDir := filepath.Join(ws, ".git")
+	st, err := os.Lstat(gitDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !st.IsDir() {
+		return nil
+	}
+	infoDir := filepath.Join(gitDir, "info")
+	if err := os.MkdirAll(infoDir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(infoDir, "exclude")
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	text := string(b)
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == jailTmpExclude {
+			return nil
+		}
+	}
+	var buf strings.Builder
+	buf.WriteString(text)
+	if len(text) > 0 && !strings.HasSuffix(text, "\n") {
+		buf.WriteByte('\n')
+	}
+	buf.WriteString(jailTmpExclude)
+	buf.WriteByte('\n')
+	return os.WriteFile(path, []byte(buf.String()), 0o644)
 }
 
 func dropEnvKeys(env []string, keys ...string) []string {
