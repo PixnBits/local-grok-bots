@@ -92,6 +92,18 @@ func classifyGit(argv []string, cwd, workspace string) argvClass {
 		}
 		return argvClass{Level: lvl, Hard: true, Reason: "flag"}
 	}
+	if sub == "remote" && remoteListing(rest) {
+		c := argvClass{Level: LevelLow}
+		if workspace != "" {
+			for _, p := range gitDashC(argv) {
+				if !resolvesInside(p, cwd, workspace) {
+					c.Hard = true
+					c.Reason = "path"
+				}
+			}
+		}
+		return c
+	}
 	cmd, known := gitTable()[sub]
 	if !known {
 		c := argvClass{Level: LevelUnclassified, Hard: true, Reason: "command"}
@@ -137,6 +149,15 @@ func classifyGit(argv []string, cwd, workspace string) argvClass {
 		lvl = LevelCritical
 	}
 	return argvClass{Level: lvl, Hard: hard, Reason: reason}
+}
+
+// remoteListing is `git remote` or `git remote -v` / `--verbose` and nothing else.
+// Other remote forms stay on the shipped critical row.
+func remoteListing(rest []string) bool {
+	if len(rest) == 0 {
+		return true
+	}
+	return len(rest) == 1 && (rest[0] == "-v" || rest[0] == "--verbose")
 }
 
 func gitUpstream(sub string, rest []string) bool {
@@ -366,6 +387,9 @@ func readOnlyArgv(argv []string) bool {
 	switch baseName(argv[0]) {
 	case "git":
 		sub, rest, ok := splitGit(argv)
+		if ok && sub == "remote" && remoteListing(rest) {
+			return true
+		}
 		if !ok {
 			sub = recoverGitSub(argv)
 		}
