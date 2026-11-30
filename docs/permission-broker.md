@@ -519,7 +519,7 @@ match. That guard does not itself allow the call.
 
 ## Risk levels
 
-The shipped table is `builtin-2026-10-29.2`. The five levels are
+The shipped table is `builtin-2026-11-30.1`. The five levels are
 `critical`, `high`, `medium`, `unclassified`, and `low`. Policy may
 raise a level or repeat it. A lower level, or an unknown name, is a
 startup error. A command the table does not list is `unclassified`.
@@ -529,13 +529,42 @@ startup error. A command the table does not list is `unclassified`.
 | critical | `git config`, `git remote`, `gh auth`, `gh secret`, `gh ssh-key`, and a protected path | once only |
 | high | `git push`, `gh pr merge`, and `gh` `api`, `alias`, `extension`, `config`, `variable`, `gpg-key`, `browse`. Non-shell `WebFetch`, `WebSearch`, `Task`, and `mcp__*` | bot, not global. `gh` rows above that are hard are once only |
 | medium | git writes (`add`, `commit`, `checkout`, and the other write subcommands) and gh writes (`pr create`, `issue comment`, and the other write subcommands). Non-shell `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | bot or global |
-| low | git reads (`status`, `log`, `diff`, `show`, and the other read subcommands), gh reads (`pr view`, `issue list`, and the other read subcommands), and `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `grep`, `jq` when the flags are in the table. Non-shell `Read`, `Glob`, `Grep` | bot or global |
-| unclassified | any other command, including `ls`, `pwd`, and `echo` | once only. Not a task grant |
+| low | git reads (`status`, `log`, `diff`, `show`, and the other read subcommands), gh reads (`pr view`, `issue list`, and the other read subcommands), `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `grep`, `jq` when the flags are in the table, and `cat`, `ls`, `rg`, `find` with in-workspace file arguments. `head`, `tail`, `wc`, and `grep` with a file argument in the workspace are low and not hard. Non-shell `Read`, `Glob`, `Grep` | bot or global |
+| unclassified | any other command, including `ls` with no path, `pwd`, and `echo` | once only. Not a task grant |
 
-`ls`, `pwd`, and `echo` are unclassified. They are a hard ask, once
-only. They are not task-grantable and not eligible for a bot or global
-allow. The profile auto-allow list in `docs/cli-permissions.md` is a
-different classifier.
+`ls` with no path, `pwd`, and `echo` are unclassified. They are a hard
+ask, once only. They are not task-grantable and not eligible for a bot
+or global allow. `cat`, `ls`, `rg`, and `find` with a file argument
+inside the workspace are low, so a task grant can cover that call.
+The profile auto-allow list in `docs/cli-permissions.md` is a different
+classifier.
+
+## Read-only auto-allow
+
+`auto_allow_readonly` allows a fixed set of read-only commands when
+every path argument stays inside the bot workspace. The default is
+false. The local policy file may set it. It does not require
+`managed_path`, and it is not
+`dangerouslyAllowAllPermissionRequestsUpThrough`.
+
+```toml
+[cli.permission]
+auto_allow_readonly = true
+```
+
+The set is `cat`, `ls`, `head`, `tail`, `wc`, `grep`, and `rg` with
+file arguments, `find` with its predicate allowlist, and git `status`,
+`diff`, `log`, and `show` with the existing flag sets. `gh`, git push,
+`go test`, interpreters, network commands, and writes are not in the
+set. A path outside the workspace asks. `/work` and `/work/...` are the
+bot workspace. A symlink that resolves outside asks. One leading
+`cd /work` or `cd /work/<sub>` joined by `&&` is peeled, and every
+remaining part must be in the set. A pipe is allowed only when every
+part is in the set. The audit row is `decision=allow` and
+`actor=auto_readonly`. A failed audit write does not allow. The
+classifier can raise a level or time out. It cannot be the reason for
+an allow. The Linux literal check used by other non-human allows still
+applies.
 
 ## Auto-approval ceiling
 
@@ -564,7 +593,9 @@ only reason, as below.
 
 Evaluate order for this check is deny, then a hard deny of credential
 output and of hook-path changes when a ceiling is set, then a one-time
-human approval, then an ask rule, then the ceiling. A one-time approval
+human approval, then an ask rule, then the ceiling. Read-only auto-allow,
+when its own knob is on, is the next check. It does not widen this
+ceiling. A one-time approval
 is consumed before the ask rule, so the next identical call asks again.
 An ask rule still wins over the ceiling, including a pattern or legacy
 ask. It does not win over the hard deny.

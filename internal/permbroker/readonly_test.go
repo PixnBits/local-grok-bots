@@ -1,0 +1,221 @@
+package permbroker
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func readonlyEngine(t *testing.T, on bool) (*Engine, string) {
+	t.Helper()
+	e := testEngine(t)
+	ws := t.TempDir()
+	mustWrite(t, filepath.Join(ws, "x"), "x\n")
+	mustWrite(t, filepath.Join(ws, "internal", "a.go"), "package a\nfunc F() {}\n")
+	if err := os.MkdirAll(filepath.Join(ws, "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.SetBotContext("bot", ws, nil)
+	e.SnapshotBot("bot")
+	e.SetAutoAllowReadonly(on)
+	return e, ws
+}
+
+func readonlyEval(e *Engine, ws, cmd string) Decision {
+	return e.Evaluate(context.Background(), bashReq("bot", "sess", "task", ws, cmd))
+}
+
+func wantReadonlyAllow(t *testing.T, e *Engine, ws, cmd string) {
+	t.Helper()
+	d := readonlyEval(e, ws, cmd)
+	if d.Verdict != VerdictAllow || d.PendingID != "" || d.Actor != autoReadonlyActor {
+		t.Fatalf("%s %+v", cmd, d)
+	}
+	body, err := os.ReadFile(filepath.Join(e.dir, "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if !strings.Contains(text, `"decision":"allow"`) || !strings.Contains(text, `"actor":"`+autoReadonlyActor+`"`) {
+		t.Fatalf("audit missing allow row\n%s", text)
+	}
+}
+
+func wantReadonlyAsk(t *testing.T, e *Engine, ws, cmd string) {
+	t.Helper()
+	d := readonlyEval(e, ws, cmd)
+	if d.Verdict == VerdictAllow || d.Actor == autoReadonlyActor || d.PendingID == "" {
+		t.Fatalf("%s %+v", cmd, d)
+	}
+}
+
+func TestGolden_ReadonlyAutoAllow(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	for _, cmd := range []string{
+		"cat /work/x",
+		"cd /work/repo && git status",
+		"grep -n foo internal/a.go",
+		"cat /work/x >/dev/null",
+		"find . -name x -print",
+	} {
+		t.Run(cmd, func(t *testing.T) {
+			wantReadonlyAllow(t, e, ws, cmd)
+		})
+	}
+}
+
+func TestGolden_ReadonlyStillAsks(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "secret"), "no\n")
+	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(ws, "link")); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(ws, ".env"), "S=1\n")
+	other := t.TempDir()
+	mustWrite(t, filepath.Join(other, "x"), "x\n")
+	cases := []string{
+		"cat /etc/passwd",
+		"cat /work/../../etc/passwd",
+		"cat /work/link",
+		"find . -exec rm {} \\;",
+		"cat x > y",
+		"cat $(ls)",
+		"go test ./...",
+		"git push",
+		"gh api",
+		"FOO=1 cat /work/x",
+		"cat /work/x | head",
+		"cd /tmp && cat /work/x",
+		"cd /work && cd /work/repo && cat /work/x",
+		"cat /work/x; cat /work/x",
+		"cat /work/.env",
+		"cat /work/ca.pem",
+		"cat /work/policy.toml",
+		"cat " + filepath.Join(other, "x"),
+		"cat /etc/local-grok-bots/policy.toml",
+	}
+	for _, cmd := range cases {
+		t.Run(cmd, func(t *testing.T) {
+			wantReadonlyAsk(t, e, ws, cmd)
+		})
+	}
+}
+
+func TestGolden_ReadonlyOffDoesNotAutoAllow(t *testing.T) {
+	e, ws := readonlyEngine(t, false)
+	for _, cmd := range []string{
+		"cat /work/x",
+		"cd /work/repo && git status",
+		"grep -n foo internal/a.go",
+	} {
+		t.Run(cmd, func(t *testing.T) {
+			wantReadonlyAsk(t, e, ws, cmd)
+		})
+	}
+}
+
+func TestGolden_ReadonlyInsideNotNoop(t *testing.T) {
+	ws := t.TempDir()
+	if resolvesInside("/etc/passwd", ws, ws) {
+		t.Fatal("/etc/passwd reported inside")
+	}
+	if resolvesInside("/work/../../etc/passwd", ws, ws) {
+		t.Fatal("dotdot escape reported inside")
+	}
+	if workspaceInside("/etc/passwd", ws) {
+		t.Fatal("workspaceInside reported an outside path")
+	}
+	escaped, ok := jailToHost("/work/../../etc/passwd", ws)
+	if !ok || workspaceInside(escaped, ws) {
+		t.Fatalf("remap %q inside=%v", escaped, ok)
+	}
+	e, bot := readonlyEngine(t, true)
+	wantReadonlyAsk(t, e, bot, "cat /etc/passwd")
+	wantReadonlyAsk(t, e, bot, "cat /work/../../etc/passwd")
+}
+
+func TestGolden_ReadonlyAuditFailureDenies(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	e.audit.close()
+	d := readonlyEval(e, ws, "cat /work/x")
+	if d.Verdict != VerdictDeny || d.PendingID != "" || d.Actor != "fail-closed" {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestGolden_ReadonlyClassifierTimeoutNeverAllows(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"level":"low","advisory":"late"}`))
+	}))
+	t.Cleanup(slow.Close)
+	clf, err := NewLocalClassifier(slow.URL, "m", 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.SetClassifier(clf)
+	wantReadonlyAsk(t, e, ws, "cat /work/x")
+	e.SetClassifier(reportClass{level: LevelHigh, advisory: "raise", checked: true})
+	d := readonlyEval(e, ws, "cat /work/x")
+	if d.Verdict == VerdictAllow || d.Level != LevelHigh {
+		t.Fatalf("raise %+v", d)
+	}
+}
+
+func TestGolden_ReadonlyTaskGrant(t *testing.T) {
+	e, ws := readonlyEngine(t, false)
+	d := readonlyEval(e, ws, "cat /work/x")
+	if d.PendingID == "" || d.Level != LevelLow {
+		t.Fatalf("%+v", d)
+	}
+	if err := e.Decide(d.PendingID, "approve", ScopeTask); err != nil {
+		t.Fatal(err)
+	}
+	again := readonlyEval(e, ws, "cat /work/x")
+	if again.Verdict != VerdictAllow || again.Actor == autoReadonlyActor {
+		t.Fatalf("task %+v", again)
+	}
+}
+
+func TestGolden_WorkRemapCardCopy(t *testing.T) {
+	e, ws := readonlyEngine(t, false)
+	inside := readonlyEval(e, ws, "git config --file /work/x")
+	if inside.Level != LevelCritical || inside.PendingID == "" {
+		t.Fatalf("inside %+v", inside)
+	}
+	var got string
+	for _, item := range e.ListPending() {
+		if item.ID == inside.PendingID {
+			got = item.CritReason
+		}
+	}
+	if strings.Contains(got, "Reads outside the workspace: /work") {
+		t.Fatalf("false outside flag %q", got)
+	}
+	if err := e.Decide(inside.PendingID, "deny", ""); err != nil {
+		t.Fatal(err)
+	}
+	escaped := readonlyEval(e, ws, "git config --file /work/../../etc/passwd")
+	if escaped.Level != LevelCritical || escaped.PendingID == "" {
+		t.Fatalf("escape %+v", escaped)
+	}
+	got = ""
+	for _, item := range e.ListPending() {
+		if item.ID == escaped.PendingID {
+			got = item.CritReason
+		}
+	}
+	if !strings.Contains(got, "Reads outside the workspace:") {
+		t.Fatalf("escape reason %q", got)
+	}
+	if strings.Contains(got, "/work") {
+		t.Fatalf("escape still names /work %q", got)
+	}
+}

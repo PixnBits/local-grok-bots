@@ -123,6 +123,7 @@ func (e *Engine) raiseToCurrent(req Request, in inspected) inspected {
 func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 	in := inspected{Literal: true, AdvisorySource: "table"}
 	ws, repos := snap.ws, snap.repos
+	cwd := req.Cwd
 	if isShellTool(req.ToolName) {
 		raw, _ := commandOf(req.ToolInput)
 		in.Raw = raw
@@ -140,13 +141,13 @@ func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 		}
 		in.Compound = parsed.Compound
 		in.Argv = append([]string(nil), parsed.Argv...)
-		cwd := req.Cwd
+		cwd = req.Cwd
 		grantable := parsed.Grantable
 		if parsed.LeadingCD != "" {
 			if !resolvesInside(parsed.LeadingCD, cwd, ws) {
 				grantable = false
-			} else if cwd != "" {
-				cwd = filepath.Join(cwd, parsed.LeadingCD)
+			} else {
+				cwd = hostAbs(parsed.LeadingCD, cwd, ws)
 			}
 		}
 		parts := parsed.Parts
@@ -259,6 +260,7 @@ func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 	var classWhy string
 	fromModel := false
 	if rep, ok := classifier.(classReporter); ok {
+		in.ClassRan = true
 		report := rep.Classify(ctx, classIn)
 		in.AdvisoryChecked = report.Checked
 		if report.Advisory != "" {
@@ -277,6 +279,7 @@ func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 	}
 	tableLevel := in.Level
 	if classifierRaises(tableLevel, proposal) {
+		in.ClassRaised = true
 		if Rank(proposal) >= Rank(LevelHigh) && Rank(proposal) > Rank(tableLevel) {
 			in.RaisedHigh = true
 		}
@@ -307,7 +310,7 @@ func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 		in.Eligible = false
 		in.HardAsk = true
 	}
-	in.CriticalReason = criticalReason(in.Level, in.Argv, in.Raw)
+	in.CriticalReason = criticalReason(in.Level, in.Argv, in.Raw, cwd, ws)
 	return in
 }
 

@@ -26,9 +26,14 @@ func TestGitAuthorFromPolicy(t *testing.T) {
 		}})
 		srv := serve(t, app)
 		const bad = "Ada;echo PWNED > pwned.txt"
-		bot := createGrantedBot(t, srv.URL, bad, []string{"git"})
+		res, body := do(t, "POST", srv.URL+"/api/bots", map[string]any{"name": bad, "description": "stay"}, "")
+		if res.StatusCode != 400 || !strings.Contains(string(body), "not a valid git author") {
+			t.Fatalf("create %d %s", res.StatusCode, body)
+		}
+		app.editPol(func(p *policy.Policy) { p.GitHub.AuthorName = bad })
+		bot := createGrantedBot(t, srv.URL, "Ada", []string{"git"})
 		out, err := app.dispatchTool(ctx, bot, "run_shell", map[string]any{"command": "git init"})
-		if err == nil || !strings.Contains(out, "invalid author") {
+		if err == nil || !strings.Contains(out, "not a valid git author") {
 			t.Fatalf("unsafe author ran: %v\n%s", err, out)
 		}
 		if strings.Contains(out, "PWNED") || strings.Contains(out, bad) || strings.Contains(out, "pwned") {

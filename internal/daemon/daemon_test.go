@@ -496,13 +496,13 @@ func TestRenameKeepsThreadAndAuth(t *testing.T) {
 	do(t, "POST", srv.URL+"/api/bots/"+bot.ID+"/thread/messages", map[string]string{"content": "hello"}, "sekrit")
 	waitIdle(t, srv.URL, bot.ID, "sekrit")
 	// waitIdle doesn't send the token. Fix by polling with token.
-	res, b = do(t, "PATCH", srv.URL+"/api/bots/"+bot.ID, map[string]string{"name": "Ada Lovelace", "instructions": "v2"}, "sekrit")
+	res, b = do(t, "PATCH", srv.URL+"/api/bots/"+bot.ID, map[string]string{"name": "Ada-Lovelace", "instructions": "v2"}, "sekrit")
 	if res.StatusCode != 200 {
 		t.Fatalf("patch %d %s", res.StatusCode, b)
 	}
 	var updated store.Bot
 	decodeJSON(t, b, &updated)
-	if updated.ID != bot.ID || updated.Name != "Ada Lovelace" {
+	if updated.ID != bot.ID || updated.Name != "Ada-Lovelace" {
 		t.Fatalf("rename %#v", updated)
 	}
 	_, b = do(t, "GET", srv.URL+"/api/bots/"+bot.ID+"/thread", nil, "sekrit")

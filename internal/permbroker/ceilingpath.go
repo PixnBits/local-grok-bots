@@ -451,6 +451,9 @@ func appendDirFiles(out []string, dir string) []string {
 }
 
 func ceilingResolveSpelled(spelled, cwd, ws string) (string, error) {
+	if h, ok := jailToHost(spelled, ws); ok {
+		return resolvePath(h)
+	}
 	if filepath.IsAbs(spelled) {
 		return resolvePath(spelled)
 	}
@@ -465,6 +468,9 @@ func ceilingResolveSpelled(spelled, cwd, ws string) (string, error) {
 }
 
 func lexicalAbs(spelled, cwd, ws string) string {
+	if h, ok := jailToHost(spelled, ws); ok {
+		return h
+	}
 	if filepath.IsAbs(spelled) {
 		return filepath.Clean(spelled)
 	}

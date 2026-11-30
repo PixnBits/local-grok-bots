@@ -4,7 +4,7 @@ import "strings"
 
 // TableVersion is the shipped risk table. Policy may raise a level.
 // It is stored on every audit row.
-const TableVersion = "builtin-2026-10-29.2"
+const TableVersion = "builtin-2026-11-30.1"
 
 // allowedBinaries are the basenames a rule may name. The daemon still
 // resolves argv0 to an absolute path on the pinned PATH.
@@ -12,6 +12,7 @@ var allowedBinaries = map[string]struct{}{
 	"git": {}, "gh": {},
 	"head": {}, "tail": {}, "wc": {}, "sort": {},
 	"uniq": {}, "cut": {}, "grep": {}, "jq": {},
+	"cat": {}, "ls": {}, "rg": {}, "find": {},
 }
 
 func binaryAllowed(base string) bool {

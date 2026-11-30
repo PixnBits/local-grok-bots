@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PixnBits/local-grok-bots/internal/github"
 	"github.com/PixnBits/local-grok-bots/internal/model"
 	"github.com/PixnBits/local-grok-bots/internal/sandbox"
 	"github.com/PixnBits/local-grok-bots/internal/store"
@@ -857,6 +858,9 @@ func cleanName(s string) (string, error) {
 	}
 	if strings.ContainsAny(s, "\r\n\t/") {
 		return "", errors.New("invalid name")
+	}
+	if !github.ValidAuthorName(s) {
+		return "", errors.New("bot name is not a valid git author")
 	}
 	return s, nil
 }

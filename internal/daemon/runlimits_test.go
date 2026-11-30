@@ -89,7 +89,7 @@ func TestBotLimitsAPIAcceptRejectAndJSON(t *testing.T) {
 
 	name := bot.Name
 	res, b = do(t, "PATCH", srv.URL+"/api/bots/"+bot.ID, map[string]any{
-		"name": "Ada Lovelace", "shell_timeout": "20m",
+		"name": "Ada-Lovelace", "shell_timeout": "20m",
 	}, "")
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("above ceiling %d %s", res.StatusCode, b)

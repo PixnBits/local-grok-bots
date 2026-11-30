@@ -224,6 +224,12 @@ imminent_timer_minutes = 2
 # task grant along with the 4h task cap. Default 15m. Bounds are 1m..24h.
 # Pending items do not expire.
 # approval_ttl = "15m"
+# auto_allow_readonly allows a fixed set of read-only commands when every
+# path stays inside the bot workspace. /work is that workspace. The default
+# is false. This file may set it. It is not the managed ceiling above.
+# It does not allow network, writes, gh, or git push. A classifier raise
+# or timeout does not allow. A failed audit write does not allow.
+# auto_allow_readonly = false
 # [[cli.permission.risk]]
 # tool = "run_shell"
 # argv = ["git", "status"]

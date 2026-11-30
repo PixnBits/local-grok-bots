@@ -280,6 +280,9 @@ type Engine struct {
 	brokerMode string
 	// ceilings maps a bot id to its auto-approval ceiling.
 	ceilings map[string]Level
+	// autoReadonly is cli.permission.auto_allow_readonly.
+	// It allows a fixed read-only set inside the bot workspace.
+	autoReadonly bool
 	// policyPaths are policy files a ceiling auto-approval must not touch.
 	// Critical paths raise the level. These also refuse the call when the
 	// ceiling is critical.
@@ -687,6 +690,17 @@ func (e *Engine) SetAllowCeilings(broker string, ceilings map[string]Level) {
 	} else {
 		e.ceilings = next
 	}
+	e.mu.Unlock()
+}
+
+// SetAutoAllowReadonly installs cli.permission.auto_allow_readonly.
+// The default is false. The local policy file may set it.
+func (e *Engine) SetAutoAllowReadonly(on bool) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.autoReadonly = on
 	e.mu.Unlock()
 }
 
@@ -1519,6 +1533,9 @@ func (e *Engine) Evaluate(ctx context.Context, req Request) Decision {
 	if ceiling, ok := e.ceilingMatch(req, in); ok {
 		return e.allowByCeiling(req, in, ceiling)
 	}
+	if e.autoReadonlyMatch(req, in) {
+		return e.allowByAutoReadonly(req, in)
+	}
 	if d, stop := e.cancelled(ctx, req, in); stop {
 		return d
 	}
@@ -2349,7 +2366,12 @@ type inspected struct {
 	Advisory        string
 	AdvisorySource  string
 	AdvisoryChecked bool
-	CriticalReason  string
+	// ClassRan is true when a real classifier was consulted.
+	// ClassRaised is true when that classifier raised the level.
+	// A timeout or a garbled body leaves ClassRan set and AdvisoryChecked clear.
+	ClassRan       bool
+	ClassRaised    bool
+	CriticalReason string
 	// Shipped is the builtin table level before policy raises, the
 	// classifier, and critical paths. The ceiling does not use it.
 	Shipped Level
@@ -2442,6 +2464,21 @@ func toolPaths(raw json.RawMessage) []string {
 	}
 	walk(v)
 	return out
+}
+
+// allowByAutoReadonly records one read-only auto-allow. The audit row
+// is written first. A missing or failed audit write denies.
+func (e *Engine) allowByAutoReadonly(req Request, in inspected) Decision {
+	if err := e.auditDecision(req, in, VerdictAllow, "allowed", "", autoReadonlyActor, "", ""); err != nil {
+		return e.finish(req, in, VerdictDeny, "denied", "", "fail-closed", "")
+	}
+	e.noteRequest(req, in)
+	e.noteOutcome(req, in, VerdictAllow, "allowed", "", "")
+	return Decision{
+		Verdict: VerdictAllow, Reason: "allowed",
+		Level: in.Level, Actor: autoReadonlyActor, InputHash: in.Hash,
+		Eligible: in.Eligible, Compound: in.Compound,
+	}
 }
 
 // allowByCeiling records one auto-approval. The audit row carries the

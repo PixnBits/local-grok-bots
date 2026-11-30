@@ -129,7 +129,7 @@ func gitWrap(opts gitWrapOpts) string {
 }
 
 const denyAuthorScript = "#!/bin/sh\n" +
-	"echo \"git denied: invalid author\" >&2\n" +
+	"echo \"git denied: bot name is not a valid git author\" >&2\n" +
 	"printf '%s\\n' \"deny git author\" >> /lgb/events/log\n" +
 	"exit 1\n"
 

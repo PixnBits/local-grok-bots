@@ -309,6 +309,9 @@ func repoListed(repo string, configured []string) bool {
 }
 
 func classifyOtherBin(argv []string, cwd, workspace string) argvClass {
+	if c, ok := classifyReadFile(argv, cwd, workspace); ok {
+		return c
+	}
 	base := baseName(argv[0])
 	if !filterArgv(argv) && !binaryAllowed(base) {
 		c := argvClass{Level: LevelUnclassified, Hard: true, Reason: "command"}
@@ -428,37 +431,71 @@ func pathsLeave(args []string, cwd, workspace string) bool {
 	return false
 }
 
-func absPath(path, cwd, workspace string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
-	}
-	if !filepath.IsAbs(path) {
-		base := cwd
-		if base == "" {
-			base = workspace
-		}
-		if base == "" {
-			return filepath.Clean(path)
-		}
-		path = filepath.Join(base, path)
-	}
-	return filepath.Clean(path)
-}
-
 func resolvesInside(path, cwd, workspace string) bool {
 	if path == "" || strings.ContainsRune(path, 0) || workspace == "" {
 		return false
 	}
-	abs := absPath(path, cwd, workspace)
-	if abs == "" || !lexicalInside(abs, workspace) {
+	abs := hostAbs(path, cwd, workspace)
+	if abs == "" || !workspaceInside(abs, workspace) {
 		return false
 	}
 	real, ok := resolvePathTarget(abs)
 	if !ok {
 		return false
 	}
-	return lexicalInside(real, workspace)
+	return workspaceInside(real, workspace)
+}
+
+// workspaceInside is the workspace path check. Classification, card copy,
+// and read-only auto-allow all reach it through resolvesInside.
+// A replacement that always reports inside would treat an escape as inside.
+func workspaceInside(abs, workspace string) bool {
+	return lexicalInside(abs, workspace)
+}
+
+// jailToHost maps a jail path under /work onto the bot workspace.
+// The check is on the spelled path, before Clean, so /work2 does not match
+// and /work/../../etc is judged against the workspace.
+func jailToHost(path, workspace string) (string, bool) {
+	if strings.TrimSpace(workspace) == "" || path == "" || strings.ContainsRune(path, 0) {
+		return "", false
+	}
+	if path != "/work" && !strings.HasPrefix(path, "/work/") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(path, "/work")
+	rest = strings.TrimPrefix(rest, "/")
+	if rest == "" {
+		return filepath.Clean(workspace), true
+	}
+	return filepath.Clean(filepath.Join(workspace, rest)), true
+}
+
+// hostAbs is the host path of a spelled argument. /work is the bot
+// workspace. A relative path joins the working directory, which is
+// remapped the same way when it is still a jail path.
+func hostAbs(path, cwd, workspace string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if h, ok := jailToHost(path, workspace); ok {
+		return h
+	}
+	if !filepath.IsAbs(path) {
+		base := strings.TrimSpace(cwd)
+		if h, ok := jailToHost(base, workspace); ok {
+			base = h
+		}
+		if base == "" {
+			base = strings.TrimSpace(workspace)
+		}
+		if base == "" {
+			return filepath.Clean(path)
+		}
+		return filepath.Clean(filepath.Join(base, path))
+	}
+	return filepath.Clean(path)
 }
 
 // resolvePathTarget is the shared resolver. ok is false on a dangling
