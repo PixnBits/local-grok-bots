@@ -1,7 +1,10 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -120,6 +123,150 @@ func TestJailWorkTmpCreatesGitInfoExclude(t *testing.T) {
 	if n := countExactLines(string(got), ".tmp/"); n != 1 {
 		t.Fatalf("exclude .tmp/ count %d:\n%s", n, got)
 	}
+}
+
+func TestJailWorkTmpSymlinkedExclude(t *testing.T) {
+	ws := t.TempDir()
+	host := t.TempDir()
+	target := filepath.Join(host, "exclude")
+	original := []byte("host-exclude\n")
+	if err := os.WriteFile(target, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info := filepath.Join(ws, ".git", "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(info, "exclude")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := captureLog(t)
+	if err := ensureJailTmp(ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureJailTmp(ws); err != nil {
+		t.Fatal(err)
+	}
+	assertRealTmp(t, ws)
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatalf("host exclude changed:\n%s", got)
+	}
+	st, err := os.Lstat(link)
+	if err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("exclude link: %v", err)
+	}
+	if gotLink, err := os.Readlink(link); err != nil || gotLink != target {
+		t.Fatalf("exclude link target %q %v", gotLink, err)
+	}
+	if !bytes.Contains(logs.Bytes(), []byte("workspace temp exclude skipped: link")) {
+		t.Fatalf("skip was not logged:\n%s", logs.Bytes())
+	}
+}
+
+func TestJailWorkTmpSymlinkedInfo(t *testing.T) {
+	for _, name := range []string{"with-exclude", "without-exclude"} {
+		t.Run(name, func(t *testing.T) {
+			ws := t.TempDir()
+			host := t.TempDir()
+			if name == "with-exclude" {
+				if err := os.WriteFile(filepath.Join(host, "exclude"), []byte("host-exclude\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(host, "notes"), []byte("host-notes\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before := treeText(t, host)
+			if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(ws, ".git", "info")
+			if err := os.Symlink(host, link); err != nil {
+				t.Fatal(err)
+			}
+
+			logs := captureLog(t)
+			if err := ensureJailTmp(ws); err != nil {
+				t.Fatal(err)
+			}
+			assertRealTmp(t, ws)
+			if after := treeText(t, host); after != before {
+				t.Fatalf("host info changed:\n%s", after)
+			}
+			st, err := os.Lstat(link)
+			if err != nil || st.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("info link: %v", err)
+			}
+			if gotLink, err := os.Readlink(link); err != nil || gotLink != host {
+				t.Fatalf("info link target %q %v", gotLink, err)
+			}
+			if !bytes.Contains(logs.Bytes(), []byte("workspace temp exclude skipped: link")) {
+				t.Fatalf("skip was not logged:\n%s", logs.Bytes())
+			}
+		})
+	}
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return &buf
+}
+
+func assertRealTmp(t *testing.T, ws string) {
+	t.Helper()
+	st, err := os.Lstat(filepath.Join(ws, ".tmp"))
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("tmp: %v", err)
+	}
+}
+
+func treeText(t *testing.T, root string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&b, "%s -> %s\n", rel, target)
+			return nil
+		}
+		if d.IsDir() {
+			fmt.Fprintf(&b, "%s/\n", rel)
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s %q\n", rel, body)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }
 
 func gitInit(t *testing.T, dir string) {

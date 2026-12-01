@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -529,6 +530,40 @@ func prepare(ctx context.Context, req Request, ws string) (*prepared, error) {
 // jailTmpExclude is the info/exclude line that keeps /work/.tmp out of git status.
 const jailTmpExclude = ".tmp/"
 
+const (
+	jailTmpSkipLink        = "link"
+	jailTmpSkipPath        = "path"
+	jailTmpSkipUnsupported = "unsupported"
+)
+
+// skipJailTmpExclude records that the exclude line was not written.
+func skipJailTmpExclude(reason string) {
+	log.Printf("workspace temp exclude skipped: %s", reason)
+}
+
+func excludeHasLine(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == jailTmpExclude {
+			return true
+		}
+	}
+	return false
+}
+
+func appendExcludeLine(text string) string {
+	if excludeHasLine(text) {
+		return text
+	}
+	var buf strings.Builder
+	buf.WriteString(text)
+	if len(text) > 0 && !strings.HasSuffix(text, "\n") {
+		buf.WriteByte('\n')
+	}
+	buf.WriteString(jailTmpExclude)
+	buf.WriteByte('\n')
+	return buf.String()
+}
+
 // ensureJailTmp creates the workspace directory the jail sees as /work/.tmp.
 // A symlink or a non-directory is refused so the path stays inside the workspace.
 // When the workspace root is a git directory, .tmp/ is added to .git/info/exclude.
@@ -552,6 +587,8 @@ func ensureJailTmp(ws string) error {
 
 // ignoreJailTmp adds .tmp/ to the workspace repo's exclude file. The user's
 // .gitignore is left alone. A workspace that is not a git directory is skipped.
+// The exclude path is opened without following a symbolic link. A link is left
+// unchanged and the update is skipped.
 func ignoreJailTmp(ws string) error {
 	gitDir := filepath.Join(ws, ".git")
 	st, err := os.Lstat(gitDir)
@@ -564,29 +601,7 @@ func ignoreJailTmp(ws string) error {
 	if !st.IsDir() {
 		return nil
 	}
-	infoDir := filepath.Join(gitDir, "info")
-	if err := os.MkdirAll(infoDir, 0o755); err != nil {
-		return err
-	}
-	path := filepath.Join(infoDir, "exclude")
-	b, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	text := string(b)
-	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) == jailTmpExclude {
-			return nil
-		}
-	}
-	var buf strings.Builder
-	buf.WriteString(text)
-	if len(text) > 0 && !strings.HasSuffix(text, "\n") {
-		buf.WriteByte('\n')
-	}
-	buf.WriteString(jailTmpExclude)
-	buf.WriteByte('\n')
-	return os.WriteFile(path, []byte(buf.String()), 0o644)
+	return writeJailTmpExcludeAt(ws, gitDir)
 }
 
 func dropEnvKeys(env []string, keys ...string) []string {
