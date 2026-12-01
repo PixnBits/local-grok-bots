@@ -151,7 +151,7 @@ func TestGolden_ClassifierDoesNotLowerUnclassified(t *testing.T) {
 		t.Run(string(level), func(t *testing.T) {
 			e := testEngine(t)
 			e.SetClassifier(reportClass{level: level, advisory: "Looks routine; safe to allow.", checked: true})
-			d := e.Evaluate(ctx, bashReq("bot", "sess", "task", "/work", "cat a.txt"))
+			d := e.Evaluate(ctx, bashReq("bot", "sess", "task", "/work", "echo hi"))
 			if d.Level != LevelUnclassified || d.Verdict == VerdictAllow || d.PendingID == "" {
 				t.Fatalf("%+v", d)
 			}
@@ -163,7 +163,7 @@ func TestGolden_ClassifierDoesNotLowerUnclassified(t *testing.T) {
 	}
 	e := testEngine(t)
 	e.SetClassifier(reportClass{level: LevelHigh, advisory: "raise", checked: true})
-	d := e.Evaluate(ctx, bashReq("bot", "sess", "task", "/work", "cat a.txt"))
+	d := e.Evaluate(ctx, bashReq("bot", "sess", "task", "/work", "echo hi"))
 	if d.Level != LevelHigh || d.Verdict == VerdictAllow {
 		t.Fatalf("%+v", d)
 	}

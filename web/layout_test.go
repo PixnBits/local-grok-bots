@@ -15,6 +15,9 @@ func TestLayoutStatic(t *testing.T) {
 	src := ClientSource()
 	for _, s := range []string{
 		"height: 100dvh;",
+		"height: 100svh;",
+		"position: sticky;",
+		"env(safe-area-inset-bottom)",
 		"overflow: hidden;",
 		"grid-template-columns: 280px minmax(0, 1fr);",
 		"max-width: 800px;",

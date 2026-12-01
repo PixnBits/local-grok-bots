@@ -234,7 +234,7 @@ func TestGolden_RulesetBumpCancelsPending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"table_version":"`+TableVersion+`"`) || !strings.Contains(string(b), "builtin-2026-10-29.2") {
+	if !strings.Contains(string(b), `"table_version":"`+TableVersion+`"`) || !strings.Contains(string(b), "builtin-2026-11-30.1") {
 		t.Fatalf("audit %s", b)
 	}
 }

@@ -28,7 +28,7 @@ func TestGitWrapRefusesUnsafeAuthor(t *testing.T) {
 	if containsAny(script, bad, "touch", "/tmp/pwn") {
 		t.Fatalf("unsafe author embedded:\n%s", script)
 	}
-	if !containsAny(script, "invalid author") {
+	if !containsAny(script, "not a valid git author") {
 		t.Fatalf("script did not refuse:\n%s", script)
 	}
 }

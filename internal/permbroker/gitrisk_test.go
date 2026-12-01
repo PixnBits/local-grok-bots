@@ -248,6 +248,92 @@ func TestGolden_LegacyDenyCrossesSlash(t *testing.T) {
 	}
 }
 
+func TestGolden_ReadonlyPagerStatusKey(t *testing.T) {
+	const helper = "/tmp/lgb-pager-status-helper"
+	flat := []struct {
+		key  string
+		val  string
+		want string
+	}{
+		{key: "pager.status", val: "true", want: "pager.status"},
+		{key: "pager.status", val: "false", want: "pager.status"},
+		{key: "pager.status", val: helper, want: "pager.status"},
+		{key: "Pager.Status", val: "true", want: "pager.status"},
+		{key: "pager.diff", val: "true", want: "pager.diff"},
+		{key: "pager.", val: "true", want: ""},
+		{key: "pager", val: "true", want: ""},
+		{key: "core.pager", val: "less", want: "core.pager"},
+		{key: "notpager.status", val: "true", want: ""},
+		{key: "foo.pager.status", val: "true", want: ""},
+	}
+	for _, tc := range flat {
+		t.Run("flat "+tc.key+"="+tc.val, func(t *testing.T) {
+			if got := riskyFlat(tc.key, tc.val); got != tc.want {
+				t.Fatalf("riskyFlat(%q, %q)=%q want %q", tc.key, tc.val, got, tc.want)
+			}
+		})
+	}
+	texts := []struct {
+		in   string
+		want string
+	}{
+		{in: "pager.status=true", want: "pager.status"},
+		{in: "pager.status=" + helper, want: "pager.status"},
+		{in: "'pager.status=true'", want: "pager.status"},
+		{in: "'pager.status=" + helper + "'", want: "pager.status"},
+		{in: "pager.diff=true", want: "pager.diff"},
+		{in: "pager.", want: ""},
+		{in: "pager", want: ""},
+		{in: "pager.=true", want: ""},
+		{in: "core.pager=less", want: "core.pager"},
+		{in: "notpager.status=true", want: ""},
+		{in: "foo.pager.status=true", want: ""},
+		{in: "user.name=ada", want: ""},
+	}
+	for _, tc := range texts {
+		t.Run("text "+tc.in, func(t *testing.T) {
+			if got := riskyInText(tc.in); got != tc.want {
+				t.Fatalf("riskyInText(%q)=%q want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+	// git -c is already rejected in tables.go. These are the env shapes
+	// that carry the same key: GIT_CONFIG_KEY_* and GIT_CONFIG_PARAMETERS.
+	envs := []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{
+			name: "count-true",
+			env:  []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=pager.status", "GIT_CONFIG_VALUE_0=true"},
+			want: "pager.status",
+		},
+		{
+			name: "count-command",
+			env:  []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=pager.status", "GIT_CONFIG_VALUE_0=" + helper},
+			want: "pager.status",
+		},
+		{
+			name: "parameters-true",
+			env:  []string{"GIT_CONFIG_PARAMETERS='pager.status=true'"},
+			want: "pager.status",
+		},
+		{
+			name: "parameters-command",
+			env:  []string{"GIT_CONFIG_PARAMETERS='pager.status=" + helper + "'"},
+			want: "pager.status",
+		},
+	}
+	for _, tc := range envs {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := scanGitEnv(tc.env, map[string]bool{}, nil); got != tc.want {
+				t.Fatalf("scanGitEnv=%q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func cleanRepo(t *testing.T) (ws, home, userHome string) {
 	t.Helper()
 	ws = t.TempDir()

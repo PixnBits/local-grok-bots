@@ -265,10 +265,26 @@ func jsonContentTypeOK(r *http.Request) bool {
 	}
 	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
 	if ct == "" {
-		return r.Method == http.MethodDelete && !requestHasBody(r)
+		if requestHasBody(r) {
+			return false
+		}
+		return r.Method == http.MethodDelete || cancelWithoutBody(r)
 	}
 	media, _, err := mime.ParseMediaType(ct)
 	return err == nil && strings.EqualFold(media, "application/json")
+}
+
+// cancelWithoutBody is POST /api/bots/{id}/runs/{run_id}/cancel.
+// That route has no JSON body. Other POST routes still require JSON.
+func cancelWithoutBody(r *http.Request) bool {
+	if r == nil || r.URL == nil || r.Method != http.MethodPost {
+		return false
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) != 6 {
+		return false
+	}
+	return parts[0] == "api" && parts[1] == "bots" && parts[3] == "runs" && parts[5] == "cancel"
 }
 
 func requestHasBody(r *http.Request) bool {

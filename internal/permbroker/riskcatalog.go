@@ -49,7 +49,7 @@ func builtinRiskRows() []RiskRow {
 	var rows []RiskRow
 	walkGit(nil, gitTable(), &rows)
 	walkGH([]string{"gh"}, ghTable(), &rows)
-	for _, name := range []string{"head", "tail", "wc", "sort", "uniq", "cut", "grep", "jq"} {
+	for _, name := range []string{"head", "tail", "wc", "sort", "uniq", "cut", "grep", "jq", "cat", "ls", "rg", "find"} {
 		rows = append(rows, RiskRow{Level: string(LevelLow), Matches: []string{name}, AppliesTo: "shell"})
 	}
 	for _, pair := range []struct {

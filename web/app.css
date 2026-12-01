@@ -1372,7 +1372,14 @@
   }
   @media (max-width: 979px) {
     .appr-bar, #view-rules .solo-bar { height: 56px; }
-    #approvals.is-sheet { position: fixed; inset: 0; width: 100%; height: 100dvh; z-index: 45; border: 0; }
+    #approvals.is-sheet {
+      position: fixed; inset: 0; width: 100%; height: 100svh; max-height: 100svh; z-index: 45; border: 0;
+    }
+    #approvals.is-sheet .appr-actions, #approvals.is-sheet .perm-actions, .perm-card .perm-actions {
+      position: sticky; bottom: 0; z-index: 2; background: var(--surface);
+      padding-bottom: calc(12px + env(safe-area-inset-bottom));
+    }
+    #approvals.is-sheet .appr-card.is-critical .appr-actions { background: var(--danger-soft); }
     a.appr-rules, #approvals-close, #rule-close {
       min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center;
     }

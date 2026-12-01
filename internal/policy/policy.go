@@ -172,6 +172,10 @@ type Policy struct {
 	// default. A task grant also ends at four hours, the next user
 	// message, or the end of the session. Pending items do not use it.
 	ApprovalTTL time.Duration
+	// AutoAllowReadonly allows a fixed read-only set inside the bot
+	// workspace. The local policy file may set it. The default is false.
+	// It is not dangerouslyAllowAllPermissionRequestsUpThrough.
+	AutoAllowReadonly bool
 	// ClassifierEnabled turns on the local loopback classifier.
 	// The default is off. Endpoint must be a loopback http(s) URL.
 	// The model only sees a redacted argv. It can raise a level.
@@ -1547,6 +1551,9 @@ func (p *Policy) applyBroker(perm *cliPermDoc, trusted bool) error {
 			return err
 		}
 	}
+	if perm.AutoAllowReadonly != nil {
+		p.AutoAllowReadonly = *perm.AutoAllowReadonly
+	}
 	if perm.AllowThrough != nil {
 		if !trusted {
 			return fmt.Errorf("%w: only managed policy can set it", errAllowCeiling)
@@ -1802,6 +1809,7 @@ type cliPermDoc struct {
 	HookPath           *string        `toml:"hook_path" json:"hook_path"`
 	Risk               *[]riskDoc     `toml:"risk" json:"risk"`
 	ApprovalTTL        flexText       `toml:"approval_ttl" json:"approval_ttl"`
+	AutoAllowReadonly  *bool          `toml:"auto_allow_readonly" json:"auto_allow_readonly"`
 	Classifier         *classifierDoc `toml:"classifier" json:"classifier"`
 	// AllowThrough is dangerouslyAllowAllPermissionRequestsUpThrough.
 	// any keeps a non-map value reachable so load can reject it.

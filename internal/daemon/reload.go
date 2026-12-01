@@ -38,6 +38,7 @@ func (a *App) setPol(p policy.Policy) {
 		}
 		a.broker.SetApprovalTTL(p.EffectiveApprovalTTL())
 		a.broker.SetAllowCeilings(p.Broker, p.AllowCeilings)
+		a.broker.SetAutoAllowReadonly(p.AutoAllowReadonly)
 		a.seedStartupCriticalPaths(p)
 	}
 	p.NoteShellSignalWarning()

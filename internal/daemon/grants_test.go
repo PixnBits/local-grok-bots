@@ -278,7 +278,7 @@ func TestProfileSaveKeepsServerTools(t *testing.T) {
 		t.Fatalf("profile save %#v", bot.ServerTools)
 	}
 	res, b = do(t, "POST", srv.URL+"/api/bots", map[string]any{
-		"name": "Ada copy", "label": bot.Label, "description": bot.Description,
+		"name": "Ada-copy", "label": bot.Label, "description": bot.Description,
 		"mark": bot.Mark, "model": bot.Model, "server_tools": bot.ServerTools,
 	}, "")
 	if res.StatusCode != 201 {
@@ -295,7 +295,7 @@ func TestProfileSaveKeepsServerTools(t *testing.T) {
 	}
 	decodeJSON(t, b, &bot)
 	res, b = do(t, "POST", srv.URL+"/api/bots", map[string]any{
-		"name": "Ada none", "label": bot.Label, "description": bot.Description,
+		"name": "Ada-none", "label": bot.Label, "description": bot.Description,
 		"server_tools": bot.ServerTools,
 	}, "")
 	if res.StatusCode != 201 {
