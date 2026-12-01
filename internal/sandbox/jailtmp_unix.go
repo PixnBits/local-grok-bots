@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -11,6 +12,8 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+const jailGitPointerMax = 8192
 
 var (
 	errJailTmpLink = errors.New("symlink")
@@ -39,6 +42,178 @@ func writeJailTmpExcludeAt(ws, gitDir string) error {
 	}
 	defer target.close()
 	return skipOrReturn(writeJailExclude(target))
+}
+
+// writeJailTmpExcludeGitFile reads a gitdir file at ws/.git without following
+// a symbolic link. When that directory stays inside the workspace, the exclude
+// line is written there, or in its commondir when that path differs and also
+// stays inside the workspace.
+func writeJailTmpExcludeGitFile(ws string) error {
+	ws = filepath.Clean(ws)
+	root, err := openJailDir(ws)
+	if err != nil {
+		return err
+	}
+	defer root.close()
+
+	fd, err := unix.Openat(root.fd, ".git", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) || jailSymlinkAt(root.fd, ".git") {
+			skipJailTmpExclude(jailTmpSkipLink)
+			return nil
+		}
+		skipJailTmpExclude(jailTmpSkipPath)
+		return nil
+	}
+	data, err := readJailFD(fd, jailGitPointerMax)
+	if err != nil {
+		return skipJailWalk(err)
+	}
+	pointer, ok := parseGitdir(data)
+	if !ok {
+		skipJailTmpExclude(jailTmpSkipPath)
+		return nil
+	}
+	gitAbs := resolveGitPointer(ws, pointer)
+	rel, ok := jailExcludeRel(ws, gitAbs)
+	if !ok {
+		skipJailTmpExclude(jailTmpSkipPath)
+		return nil
+	}
+	gitFD, err := root.walk(rel)
+	if err != nil {
+		return skipJailWalk(err)
+	}
+	defer gitFD.close()
+
+	commonRel, present, err := readCommondir(gitFD, gitAbs, ws)
+	if err != nil {
+		return skipJailWalk(err)
+	}
+	target := gitFD
+	if present && commonRel != rel {
+		commonFD, err := root.walk(commonRel)
+		if err != nil {
+			return skipJailWalk(err)
+		}
+		defer commonFD.close()
+		target = commonFD
+	}
+	return skipOrReturn(writeJailExclude(target))
+}
+
+func skipJailWalk(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errJailTmpLink) {
+		skipJailTmpExclude(jailTmpSkipLink)
+		return nil
+	}
+	skipJailTmpExclude(jailTmpSkipPath)
+	return nil
+}
+
+func readCommondir(gitFD *jailDir, gitAbs, ws string) (string, bool, error) {
+	fd, err := unix.Openat(gitFD.fd, "commondir", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return "", false, nil
+		}
+		if errors.Is(err, unix.ELOOP) || jailSymlinkAt(gitFD.fd, "commondir") {
+			return "", false, errJailTmpLink
+		}
+		return "", false, err
+	}
+	data, err := readJailFD(fd, jailGitPointerMax)
+	if err != nil {
+		return "", false, err
+	}
+	pointer, ok := parseCommondir(data)
+	if !ok {
+		return "", false, errJailTmpPath
+	}
+	abs := resolveGitPointer(gitAbs, pointer)
+	rel, ok := jailExcludeRel(ws, abs)
+	if !ok {
+		return "", false, errJailTmpPath
+	}
+	return rel, true, nil
+}
+
+func resolveGitPointer(base, pointer string) string {
+	if filepath.IsAbs(pointer) {
+		return filepath.Clean(pointer)
+	}
+	return filepath.Clean(filepath.Join(base, pointer))
+}
+
+func parseGitdir(data []byte) (string, bool) {
+	line, ok := firstGitLine(data)
+	if !ok {
+		return "", false
+	}
+	const prefix = "gitdir:"
+	if !strings.HasPrefix(line, prefix) {
+		return "", false
+	}
+	pointer := strings.TrimSpace(line[len(prefix):])
+	if pointer == "" {
+		return "", false
+	}
+	return pointer, true
+}
+
+func parseCommondir(data []byte) (string, bool) {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", false
+	}
+	text := string(data)
+	line := text
+	if i := strings.IndexAny(text, "\r\n"); i >= 0 {
+		if strings.TrimSpace(text[i:]) != "" {
+			return "", false
+		}
+		line = text[:i]
+	}
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", false
+	}
+	return line, true
+}
+
+func firstGitLine(data []byte) (string, bool) {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", false
+	}
+	text := string(data)
+	if i := strings.IndexAny(text, "\r\n"); i >= 0 {
+		text = text[:i]
+	}
+	return text, true
+}
+
+func readJailFD(fd int, max int) ([]byte, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
+		return nil, errJailTmpPath
+	}
+	f := os.NewFile(uintptr(fd), "git")
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > max {
+		return nil, errJailTmpPath
+	}
+	return b, nil
 }
 
 func skipOrReturn(err error) error {

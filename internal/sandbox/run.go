@@ -566,7 +566,8 @@ func appendExcludeLine(text string) string {
 
 // ensureJailTmp creates the workspace directory the jail sees as /work/.tmp.
 // A symlink or a non-directory is refused so the path stays inside the workspace.
-// When the workspace root is a git directory, .tmp/ is added to .git/info/exclude.
+// When the workspace has a git directory, or a gitdir file whose directory
+// stays inside the workspace, .tmp/ is added to that repo's info/exclude.
 func ensureJailTmp(ws string) error {
 	dir := filepath.Join(ws, ".tmp")
 	st, err := os.Lstat(dir)
@@ -586,22 +587,31 @@ func ensureJailTmp(ws string) error {
 }
 
 // ignoreJailTmp adds .tmp/ to the workspace repo's exclude file. The user's
-// .gitignore is left alone. A workspace that is not a git directory is skipped.
-// The exclude path is opened without following a symbolic link. A link is left
-// unchanged and the update is skipped.
+// .gitignore is left alone. A workspace without .git is skipped.
+// A git directory is updated in place. A regular .git file is a gitdir pointer.
+// The resolved directory must stay inside the workspace. The path is opened
+// without following a symbolic link. A link, or a pointer that cannot be used,
+// is left unchanged and the update is skipped.
 func ignoreJailTmp(ws string) error {
-	gitDir := filepath.Join(ws, ".git")
-	st, err := os.Lstat(gitDir)
+	gitPath := filepath.Join(ws, ".git")
+	st, err := os.Lstat(gitPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	if !st.IsDir() {
+	switch {
+	case st.Mode()&os.ModeSymlink != 0:
+		skipJailTmpExclude(jailTmpSkipLink)
+		return nil
+	case st.IsDir():
+		return writeJailTmpExcludeAt(ws, gitPath)
+	case st.Mode().IsRegular():
+		return writeJailTmpExcludeGitFile(ws)
+	default:
 		return nil
 	}
-	return writeJailTmpExcludeAt(ws, gitDir)
 }
 
 func dropEnvKeys(env []string, keys ...string) []string {

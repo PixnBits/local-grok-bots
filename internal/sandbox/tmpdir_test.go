@@ -213,6 +213,297 @@ func TestJailWorkTmpSymlinkedInfo(t *testing.T) {
 	}
 }
 
+func TestJailWorkTmpOutsideGitdir(t *testing.T) {
+	t.Run("relative", func(t *testing.T) {
+		ws := t.TempDir()
+		outside, target, marker := outsideExclude(t)
+		rel, err := filepath.Rel(ws, outside)
+		if err != nil || !escapes(rel) {
+			t.Fatalf("fixture rel %q err=%v", rel, err)
+		}
+		writeGitdir(t, ws, rel)
+		before := treeText(t, outside)
+		logs := captureLog(t)
+		if err := ensureJailTmp(ws); err != nil {
+			t.Fatal(err)
+		}
+		assertRealTmp(t, ws)
+		if after := treeText(t, outside); after != before {
+			t.Fatalf("outside tree changed:\n%s", after)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || !bytes.Equal(got, marker) {
+			t.Fatalf("outside exclude %q %v", got, err)
+		}
+		assertSkip(t, logs, jailTmpSkipPath)
+	})
+	t.Run("absolute", func(t *testing.T) {
+		ws := t.TempDir()
+		outside, target, marker := outsideExclude(t)
+		if rel, err := filepath.Rel(ws, outside); err != nil || !escapes(rel) {
+			t.Fatalf("fixture rel %q err=%v", rel, err)
+		}
+		writeGitdir(t, ws, outside)
+		before := treeText(t, outside)
+		logs := captureLog(t)
+		if err := ensureJailTmp(ws); err != nil {
+			t.Fatal(err)
+		}
+		assertRealTmp(t, ws)
+		if after := treeText(t, outside); after != before {
+			t.Fatalf("outside tree changed:\n%s", after)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || !bytes.Equal(got, marker) {
+			t.Fatalf("outside exclude %q %v", got, err)
+		}
+		assertSkip(t, logs, jailTmpSkipPath)
+	})
+	t.Run("commondir", func(t *testing.T) {
+		ws := t.TempDir()
+		gitDir := filepath.Join(ws, "repo.git")
+		if err := os.MkdirAll(gitDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outside, _, _ := outsideExclude(t)
+		if err := os.WriteFile(filepath.Join(gitDir, "commondir"), []byte(outside+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeGitdir(t, ws, "repo.git")
+		before := treeText(t, outside)
+		insideBefore := treeText(t, gitDir)
+		logs := captureLog(t)
+		if err := ensureJailTmp(ws); err != nil {
+			t.Fatal(err)
+		}
+		assertRealTmp(t, ws)
+		if after := treeText(t, outside); after != before {
+			t.Fatalf("outside tree changed:\n%s", after)
+		}
+		if after := treeText(t, gitDir); after != insideBefore {
+			t.Fatalf("git dir changed:\n%s", after)
+		}
+		assertSkip(t, logs, jailTmpSkipPath)
+	})
+	t.Run("malformed", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("not-a-gitdir\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		logs := captureLog(t)
+		if err := ensureJailTmp(ws); err != nil {
+			t.Fatal(err)
+		}
+		assertRealTmp(t, ws)
+		assertSkip(t, logs, jailTmpSkipPath)
+	})
+}
+
+func TestJailWorkTmpGitdirSymlink(t *testing.T) {
+	t.Run("git-file", func(t *testing.T) {
+		ws := t.TempDir()
+		outside, target, marker := outsideExclude(t)
+		if err := os.Symlink(outside, filepath.Join(ws, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		logs := captureLog(t)
+		if err := ensureJailTmp(ws); err != nil {
+			t.Fatal(err)
+		}
+		assertRealTmp(t, ws)
+		got, err := os.ReadFile(target)
+		if err != nil || !bytes.Equal(got, marker) {
+			t.Fatalf("outside exclude %q %v", got, err)
+		}
+		assertSkip(t, logs, jailTmpSkipLink)
+	})
+	t.Run("component", func(t *testing.T) {
+		ws := t.TempDir()
+		real := filepath.Join(ws, "real.git")
+		if err := os.MkdirAll(filepath.Join(real, "info"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		marker := []byte("inside-exclude\n")
+		target := filepath.Join(real, "info", "exclude")
+		if err := os.WriteFile(target, marker, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real.git", filepath.Join(ws, "via")); err != nil {
+			t.Fatal(err)
+		}
+		writeGitdir(t, ws, "via")
+		logs := captureLog(t)
+		if err := ensureJailTmp(ws); err != nil {
+			t.Fatal(err)
+		}
+		assertRealTmp(t, ws)
+		got, err := os.ReadFile(target)
+		if err != nil || !bytes.Equal(got, marker) {
+			t.Fatalf("exclude through link %q %v", got, err)
+		}
+		st, err := os.Lstat(filepath.Join(ws, "via"))
+		if err != nil || st.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("via: %v", err)
+		}
+		assertSkip(t, logs, jailTmpSkipLink)
+	})
+}
+
+func TestJailWorkTmpSeparateGitDir(t *testing.T) {
+	ws := t.TempDir()
+	gitDir := filepath.Join(ws, "repo.git")
+	runGit(t, ws, "init", "--separate-git-dir", gitDir, "--quiet")
+	writeGitdir(t, ws, "repo.git")
+	if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("keep-me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureJailTmp(ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureJailTmp(ws); err != nil {
+		t.Fatal(err)
+	}
+	assertRealTmp(t, ws)
+	assertTmpHidden(t, ws)
+	got, err := os.ReadFile(filepath.Join(gitDir, "info", "exclude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countExactLines(string(got), ".tmp/"); n != 1 {
+		t.Fatalf("exclude .tmp/ count %d:\n%s", n, got)
+	}
+	body, err := os.ReadFile(filepath.Join(ws, ".gitignore"))
+	if err != nil || string(body) != "keep-me\n" {
+		t.Fatalf("gitignore %q %v", body, err)
+	}
+	st, err := os.Lstat(filepath.Join(ws, ".git"))
+	if err != nil || !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf(".git file: %v", err)
+	}
+}
+
+func TestJailWorkTmpLinkedWorktree(t *testing.T) {
+	ws := t.TempDir()
+	gitDir, commonDir := gitWorktreeInside(t, ws)
+	if err := ensureJailTmp(ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureJailTmp(ws); err != nil {
+		t.Fatal(err)
+	}
+	assertRealTmp(t, ws)
+	assertTmpHidden(t, ws)
+	got, err := os.ReadFile(filepath.Join(commonDir, "info", "exclude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countExactLines(string(got), ".tmp/"); n != 1 {
+		t.Fatalf("common exclude .tmp/ count %d:\n%s", n, got)
+	}
+	per := filepath.Join(gitDir, "info", "exclude")
+	if b, err := os.ReadFile(per); err == nil && countExactLines(string(b), ".tmp/") != 0 {
+		t.Fatalf("per-worktree exclude has .tmp/:\n%s", b)
+	}
+}
+
+func writeGitdir(t *testing.T, ws, pointer string) {
+	t.Helper()
+	body := "gitdir: " + pointer + "\n"
+	if err := os.WriteFile(filepath.Join(ws, ".git"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func outsideExclude(t *testing.T) (dir, target string, marker []byte) {
+	t.Helper()
+	dir = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker = []byte("outside-exclude\n")
+	target = filepath.Join(dir, "info", "exclude")
+	if err := os.WriteFile(target, marker, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir, target, marker
+}
+
+func assertSkip(t *testing.T, logs *bytes.Buffer, reason string) {
+	t.Helper()
+	want := "workspace temp exclude skipped: " + reason
+	if !bytes.Contains(logs.Bytes(), []byte(want)) {
+		t.Fatalf("skip was not logged, want %q:\n%s", want, logs.Bytes())
+	}
+}
+
+func assertTmpHidden(t *testing.T, ws string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(ws, "visible"), []byte("v"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".tmp", "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status := gitPorcelain(t, ws)
+	if !strings.Contains(status, "visible") {
+		t.Fatalf("git status missing visible file:\n%s", status)
+	}
+	if strings.Contains(status, ".tmp") {
+		t.Fatalf("tmp showed in git status:\n%s", status)
+	}
+}
+
+func gitWorktreeInside(t *testing.T, ws string) (gitDir, commonDir string) {
+	t.Helper()
+	main := t.TempDir()
+	gitInit(t, main)
+	runGit(t, main, "commit", "--quiet", "--allow-empty", "-m", "init")
+	runGit(t, main, "worktree", "add", "--detach", "--quiet", ws)
+	raw, err := os.ReadFile(filepath.Join(ws, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(raw))
+	const prefix = "gitdir:"
+	if !strings.HasPrefix(line, prefix) {
+		t.Fatalf("gitdir file: %q", raw)
+	}
+	old := strings.TrimSpace(line[len(prefix):])
+	commonDir = filepath.Join(ws, "common.git")
+	if err := os.Rename(filepath.Join(main, ".git"), commonDir); err != nil {
+		t.Fatal(err)
+	}
+	gitDir = filepath.Join(commonDir, "worktrees", filepath.Base(old))
+	st, err := os.Lstat(gitDir)
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("worktree git dir: %v", err)
+	}
+	writeGitdir(t, ws, gitDir)
+	common, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(common)) != "../.." {
+		t.Fatalf("commondir %q", common)
+	}
+	if _, err := os.ReadFile(filepath.Join(commonDir, "info", "exclude")); err != nil {
+		t.Fatal(err)
+	}
+	_ = gitPorcelain(t, ws)
+	return gitDir, commonDir
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = gitTestEnv(dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
