@@ -529,15 +529,16 @@ allow, deny, or ask. The jail is still the boundary.
 enabled = false
 endpoint = "http://127.0.0.1:11434/api/chat"
 model = "..."
-# timeout = "4s"          # default when enabled and unset
+# timeout = "2s"          # default when enabled and unset; hard max
 # model_may_allow = false # managed policy only
 ```
 
 The endpoint, when set, must be loopback `http` or `https`, the same
 rule as the classifier. A non-loopback URL is a config error. An
 enabled model with an empty endpoint is the same error. The daemon
-calls it only when `enabled` is true. The default timeout is 4
-seconds. A redirect is not followed.
+calls it only when `enabled` is true. The default timeout is 2
+seconds, and that is also the hard max. A longer timeout is clamped.
+A redirect is not followed.
 
 The call sees the tool name, redacted argv (at most 32 items, each cut
 at 200 characters), path arguments named `file_path`, `path`, or
@@ -556,8 +557,9 @@ a Go duration is accepted. Any other loopback path receives the context
 JSON at the top level and may include `model` when one is set. The
 reply is one JSON object, `{"verdict":"allow"|"ask"|"deny"}`, with an
 optional `reason_code`, and nothing after it, at most 8 KiB. The broker
-still checks that object. The grammar is not trusted. A bad, truncated,
-or unknown reply is an ask. The audit stores the verdict and the reason
+reads one byte past that cap. A longer body is an ask and is not parsed.
+The grammar is not trusted. A bad, truncated, oversized, or unknown
+reply is an ask. The audit stores the verdict and the reason
 code. An Ollama chat reply is accepted when `message.content` is that
 same object.
 
@@ -566,9 +568,11 @@ are stored only from the managed policy file, same as `model_may_allow`.
 A valid local value is ignored, and the daemon logs a warning. An
 out-of-range value refuses startup and clears the decider. A call with
 a bad shape asks and does not send HTTP. `timeout_cap`, when set, is
-the longest timeout. The default timeout stays 4 seconds unless that
-cap is smaller. A bad timeout string is still a load warning. A bad
-cap is not.
+applied with the hard max: the stored timeout is the minimum of the
+configured timeout, 2 seconds, and the cap. A cap above 2 seconds does
+not raise the max. A bad timeout string is still a load warning. A bad
+cap is not. A reload that fails to load, including a non-loopback
+endpoint, clears the live decider.
 
 `model_may_allow` is stored only from the managed policy file. The same
 key in the local file is ignored, and the daemon logs a warning. Keys

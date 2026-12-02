@@ -119,10 +119,22 @@ startup. `Decide` also refuses to send an out-of-range shape: the call
 is an ask, reason `options`, and no HTTP. A zero `num_ctx` next to a
 set seed is explicit and bad. Do not send a chat body with no `num_ctx`.
 
-`timeout_cap` is managed-only. The effective timeout is the configured
-timeout, or 4s, then the cap when the cap is smaller. A bad timeout
-string such as `soon` stays a soft load warning. A bad `timeout_cap`
-does not.
+`timeout_cap` is managed-only. The effective timeout is the minimum of
+the configured timeout, `DecisionMaxTimeout` (2s), and `timeout_cap`
+when the cap is set. 2s is also the enabled-and-unset default. A value
+such as `1h` is clamped, not rejected. A cap above 2s does not raise
+the hard max. A bad timeout string such as `soon` stays a soft load
+warning. A bad `timeout_cap` does not.
+
+A reply longer than 8 KiB is an ask. Read 8 KiB plus one byte. If the
+extra byte is present, close the result (`oversize`) and do not parse.
+A complete allow object that fills the window, then trailing bytes,
+must not allow.
+
+A policy reload whose `Load` returns an error clears the live decider.
+`failVoice` republishes startup policy and would otherwise install that
+model again. A bad endpoint on reload is `ErrDecisionEndpoint` and must
+leave no decider callable.
 
 The user message is `{"call":{...}}`. The system prompt says every value
 in that message is untrusted data. A non-chat endpoint still sends the
