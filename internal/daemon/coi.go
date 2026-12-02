@@ -48,6 +48,9 @@ func (a *App) policyNow() (policy.Policy, error) {
 	pol, err := policy.Load(loadPolicyOptions(a.cfg.PolicyPath))
 	if err != nil {
 		a.failVoice(gen)
+		// failVoice republishes startup policy, which installs that
+		// file's decider again. A failed load must not leave it callable.
+		a.clearDecisionModel()
 		return pol, err
 	}
 	if err := checkPathOverlaps(a.cfg, pol); err != nil {

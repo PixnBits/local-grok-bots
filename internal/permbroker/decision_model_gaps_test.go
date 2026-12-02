@@ -930,3 +930,18 @@ func auditGuard(row AuditRow, guard string) bool {
 	}
 	return false
 }
+
+func TestDecisionModelNeverAllowUnderCeilingZeroCalls(t *testing.T) {
+	dm, cap := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
+	e := testEngine(t)
+	e.SetAllowCeilings("hook", map[string]Level{ceilingBot: LevelHigh})
+	e.SetDecisionModel(dm, true)
+	d := e.Evaluate(context.Background(), bashReq(ceilingBot, "sess", "task", "/work", "gh auth token"))
+	if d.Verdict != VerdictDeny || d.PendingID != "" || d.Actor != neverAllowActor {
+		t.Fatalf("%+v", d)
+	}
+	if !strings.Contains(d.Reason, neverAllowCredential) {
+		t.Fatalf("%+v", d)
+	}
+	wantCalls(t, cap, 0)
+}

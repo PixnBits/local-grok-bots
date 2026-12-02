@@ -55,6 +55,24 @@ func (a *App) setPol(p policy.Policy) {
 	}
 }
 
+// clearDecisionModel turns the live decider off after a failed policy load.
+// The published snapshot is updated so a later setPol of that snapshot
+// does not install the startup model again.
+func (a *App) clearDecisionModel() {
+	if a == nil || a.broker == nil {
+		return
+	}
+	a.broker.SetDecisionModel(nil, false)
+	cur := a.pol()
+	if !cur.DecisionEnabled {
+		return
+	}
+	cur.DecisionEnabled = false
+	cp := cur
+	a.polCur.Store(&cp)
+	a.setPol(cur)
+}
+
 // installDecisionModel turns the decision stage on or off from p.
 // A bad endpoint clears the stage so a previous model cannot allow.
 // Startup still refuses that endpoint before this runs.
