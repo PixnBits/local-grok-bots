@@ -422,8 +422,8 @@ func New(cfg config.Config, m model.Client) (*App, error) {
 	}
 	if pol.DecisionEnabled {
 		timeout := pol.DecisionTimeout
-		if timeout <= 0 || timeout > permbroker.DecisionMaxTimeout {
-			timeout = permbroker.DecisionMaxTimeout
+		if timeout <= 0 || timeout > permbroker.DecisionManagedMaxTimeout {
+			timeout = permbroker.DecisionManagedMaxTimeout
 		}
 		dm, derr := permbroker.NewDecisionModel(pol.DecisionEndpoint, pol.DecisionModel, timeout)
 		if derr != nil {
@@ -448,6 +448,8 @@ func New(cfg config.Config, m model.Client) (*App, error) {
 			cancel()
 			return nil, uerr
 		}
+		dm.LoadTimeout = pol.DecisionLoadTimeout
+		dm.Explain = pol.DecisionExplain
 	}
 	a := &App{
 		cfg:        cfg,

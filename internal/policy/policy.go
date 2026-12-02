@@ -194,6 +194,10 @@ type Policy struct {
 	DecisionModel    string
 	DecisionTimeout  time.Duration
 	DecisionMayAllow bool
+	// DecisionExplain asks for an optional reason string. Local or managed
+	// policy may set it. Managed wins when the key is present. The string
+	// is untrusted and is not a verdict.
+	DecisionExplain bool
 	// Decision request options are stored only from managed policy.
 	// Unset keys use the broker defaults. A local value cannot change them.
 	DecisionNumCtx         int
@@ -205,9 +209,14 @@ type Policy struct {
 	DecisionKeepAlive      any
 	DecisionKeepAliveSet   bool
 	// DecisionTimeoutCap clamps DecisionTimeout. Managed policy only.
-	// Zero means there is no cap. The stored timeout is the minimum of
-	// the configured timeout, DecisionMaxTimeout, and this cap when set.
+	// Zero means there is no cap. A local timeout is at most
+	// DecisionMaxTimeout. A managed timeout is at most
+	// DecisionManagedMaxTimeout. The cap can only lower that result.
 	DecisionTimeoutCap time.Duration
+	// DecisionLoadTimeout is the cold-start wait for one Ollama chat
+	// call when the model is not loaded. Managed policy only. The
+	// decision_model section fills the default when this is still unset.
+	DecisionLoadTimeout time.Duration
 	// ManagedBypass is true only when managed policy set an always-allow mode.
 	ManagedBypass bool
 	Pins          []Pin
@@ -1660,20 +1669,32 @@ func (p *Policy) applyDecisionModel(doc *decisionModelDoc, trusted bool) error {
 	if p.DecisionEnabled && p.DecisionTimeout <= 0 {
 		p.DecisionTimeout = permbroker.DecisionMaxTimeout
 	}
-	p.DecisionTimeout = clampDecisionTimeout(p.DecisionTimeout, p.DecisionTimeoutCap)
+	max := permbroker.DecisionMaxTimeout
+	if trusted {
+		max = permbroker.DecisionManagedMaxTimeout
+	}
+	p.DecisionTimeout = clampDecisionTimeout(p.DecisionTimeout, p.DecisionTimeoutCap, max)
+	if p.DecisionLoadTimeout <= 0 {
+		p.DecisionLoadTimeout = permbroker.DecisionDefaultLoadTimeout
+	}
 	return permbroker.CheckDecisionEndpoint(p.DecisionEndpoint, p.DecisionEnabled)
 }
 
 // clampDecisionTimeout stores the minimum of the configured timeout, the
-// hard max, and the managed cap when the cap is set. A cap above the hard
+// caller's max, and the managed cap when the cap is set. A cap above the
 // max does not raise it. Zero stays zero so a disabled, unset timeout is
 // not filled here. A huge value such as 1h is clamped, not rejected.
-func clampDecisionTimeout(d, cap time.Duration) time.Duration {
+// Local policy passes DecisionMaxTimeout. Managed policy passes
+// DecisionManagedMaxTimeout.
+func clampDecisionTimeout(d, cap, max time.Duration) time.Duration {
 	if d <= 0 {
 		return 0
 	}
-	if d > permbroker.DecisionMaxTimeout {
-		d = permbroker.DecisionMaxTimeout
+	if max <= 0 {
+		max = permbroker.DecisionMaxTimeout
+	}
+	if d > max {
+		d = max
 	}
 	if cap > 0 && d > cap {
 		d = cap
@@ -1682,9 +1703,17 @@ func clampDecisionTimeout(d, cap time.Duration) time.Duration {
 }
 
 // takeDecisionOptions validates num_ctx, temperature, num_predict,
-// keep_alive, and timeout_cap. An invalid value is a startup error.
-// A valid local value is ignored. Only managed policy stores one.
+// keep_alive, timeout_cap, explain, and load_timeout. An invalid value
+// is a startup error. A valid local value of a managed-only key is
+// ignored. explain may be set from either file. Managed wins when set.
 func (p *Policy) takeDecisionOptions(doc *decisionModelDoc, trusted bool) error {
+	if doc.Explain != nil {
+		on, ok := doc.Explain.(bool)
+		if !ok {
+			return fmt.Errorf("%w: explain must be true or false", permbroker.ErrDecisionConfig)
+		}
+		p.DecisionExplain = on
+	}
 	if doc.NumCtx != nil {
 		n := *doc.NumCtx
 		if n < 1 || n > permbroker.DecisionMaxNumCtx {
@@ -1711,8 +1740,12 @@ func (p *Policy) takeDecisionOptions(doc *decisionModelDoc, trusted bool) error 
 	}
 	if doc.NumPredict != nil {
 		n := *doc.NumPredict
-		if n < 1 || n > permbroker.DecisionMaxPredict {
-			return fmt.Errorf("%w: num_predict must be from 1 to %d", permbroker.ErrDecisionConfig, permbroker.DecisionMaxPredict)
+		maxPredict := permbroker.DecisionMaxPredict
+		if p.DecisionExplain {
+			maxPredict = permbroker.DecisionExplainMaxPredict
+		}
+		if n < 1 || n > maxPredict {
+			return fmt.Errorf("%w: num_predict must be from 1 to %d", permbroker.ErrDecisionConfig, maxPredict)
 		}
 		if trusted {
 			p.DecisionNumPredict = n
@@ -1744,6 +1777,20 @@ func (p *Policy) takeDecisionOptions(doc *decisionModelDoc, trusted bool) error 
 			p.Warnings = append(p.Warnings, "cli.permission.decision_model.timeout_cap is ignored; only managed policy can set it")
 		}
 	}
+	if doc.LoadTimeout.Set {
+		d, err := time.ParseDuration(strings.TrimSpace(doc.LoadTimeout.Value))
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%w: load_timeout must be a positive duration", permbroker.ErrDecisionConfig)
+		}
+		if d > permbroker.DecisionMaxLoadTimeout {
+			d = permbroker.DecisionMaxLoadTimeout
+		}
+		if trusted {
+			p.DecisionLoadTimeout = d
+		} else {
+			p.Warnings = append(p.Warnings, "cli.permission.decision_model.load_timeout is ignored; only managed policy can set it")
+		}
+	}
 	return nil
 }
 
@@ -1757,8 +1804,11 @@ func (p Policy) EffectiveDecisionOptions() (permbroker.DecisionOptions, error) {
 	if p.DecisionTemperatureSet {
 		o.Temperature = p.DecisionTemperature
 	}
+	o.Explain = p.DecisionExplain
 	if p.DecisionNumPredictSet {
 		o.NumPredict = p.DecisionNumPredict
+	} else if p.DecisionExplain {
+		o.NumPredict = permbroker.DecisionExplainNumPredict
 	}
 	if p.DecisionKeepAliveSet && p.DecisionKeepAlive != nil {
 		o.KeepAlive = p.DecisionKeepAlive
@@ -2009,6 +2059,9 @@ type decisionModelDoc struct {
 	NumPredict  *int     `toml:"num_predict" json:"num_predict"`
 	KeepAlive   flexText `toml:"keep_alive" json:"keep_alive"`
 	TimeoutCap  flexText `toml:"timeout_cap" json:"timeout_cap"`
+	// Explain is any so a non-bool is a config error, not a decode error.
+	Explain     any      `toml:"explain" json:"explain"`
+	LoadTimeout flexText `toml:"load_timeout" json:"load_timeout"`
 }
 
 type riskDoc struct {
