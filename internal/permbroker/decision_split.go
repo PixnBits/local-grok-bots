@@ -146,7 +146,7 @@ func (e *Engine) decideCompound(ctx context.Context, req Request, in inspected, 
 	mayAllow := e.decisionMayAllow
 	input := e.decisionInputParts(req, in, wire)
 	unlock()
-	result := decider.Decide(ctx, input)
+	result := e.callModel(ctx, decider, req, in, input, ws)
 	e.mu.Lock()
 	*locked = true
 	in = stampModelMeta(in, result)

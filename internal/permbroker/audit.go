@@ -52,8 +52,21 @@ type AuditRow struct {
 	ModelDecision string      `json:"model_decision,omitempty"`
 	PromptHash    string      `json:"prompt_hash,omitempty"`
 	LatencyMS     *int64      `json:"latency_ms,omitempty"`
-	PrevHash      string      `json:"prev_hash"`
-	Hash          string      `json:"hash"`
+	// ModelReason is the optional explain string. It is untrusted,
+	// redacted, and not a verdict. FilesRead records files a need_info
+	// round actually read. Content is not stored.
+	ModelReason string      `json:"model_reason_untrusted,omitempty"`
+	FilesRead   []AuditFile `json:"files_read,omitempty"`
+	PrevHash    string      `json:"prev_hash"`
+	Hash        string      `json:"hash"`
+}
+
+// AuditFile is one file read for need_info. Path is redacted.
+// SHA256 is the hex digest of the bytes. Bytes is the length.
+type AuditFile struct {
+	Path   string `json:"path,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	Bytes  int    `json:"bytes,omitempty"`
 }
 
 // AuditPart is one piece of a split command and the guard that ran on it.
@@ -75,6 +88,15 @@ func copyAuditParts(parts []AuditPart) []AuditPart {
 		}
 		out[i] = AuditPart{Argv: redactArgv(p.Argv), Raw: raw, Guard: p.Guard}
 	}
+	return out
+}
+
+func copyAuditFiles(files []AuditFile) []AuditFile {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]AuditFile, len(files))
+	copy(out, files)
 	return out
 }
 
