@@ -68,7 +68,7 @@ func TestGitAuthorFromPolicy(t *testing.T) {
 		srv := serve(t, app)
 		bot := createGrantedBot(t, srv.URL, "Ada", []string{"git"})
 		out, err := app.dispatchTool(ctx, bot, "run_shell", map[string]any{"command": gitAuthorScript})
-		if err != nil || !strings.Contains(out, "Ada:Ada@users.noreply") {
+		if err != nil || !strings.Contains(out, "Ada:Ada@users.noreply.github.com") {
 			t.Fatalf("author: %v\n%s", err, out)
 		}
 	})

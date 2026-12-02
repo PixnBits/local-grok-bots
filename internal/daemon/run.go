@@ -118,9 +118,21 @@ func (a *App) execute(botID, runID string) {
 	retried := 0
 	var lastFirst time.Duration
 	rounds := a.effectiveToolRounds(bot, turnPol)
+	ceil, src := turnPol.ToolRoundsCeiling()
+	// The round index is stored on the run. Resume starts a new execute,
+	// and an in-memory counter would grant the full budget again.
+	used, uerr := a.st.ToolRoundsUsed(runID)
+	if uerr != nil || used < 0 || used >= rounds {
+		a.exhaustToolRounds(bot, runID, msgs, rounds, ceil, src)
+		return
+	}
 	wrapNoted := false
 	wrapAt := rounds - wrapUpReserve(rounds)
-	for round := 0; round < rounds; round++ {
+	for round := used; round < rounds; round++ {
+		if err := a.st.SetToolRoundsUsed(runID, round+1); err != nil {
+			a.exhaustToolRounds(bot, runID, msgs, rounds, ceil, src)
+			return
+		}
 		if a.finishOllamaCtx(bot, runID, ctx, msgs, "", retried, lastFirst) {
 			return
 		}
@@ -311,9 +323,8 @@ func (a *App) execute(botID, runID string) {
 				return
 			}
 			payload := map[string]any{"name": tc.Name, "ok": terr == nil}
-			body := result
+			body := toolResultBody(result, terr)
 			if terr != nil {
-				body = terr.Error()
 				payload["ok"] = false
 			}
 			payload["result_or_error"] = clip(body, 4000)
@@ -323,7 +334,12 @@ func (a *App) execute(botID, runID string) {
 			_ = a.st.AddRunTool(runID, bot.ID, callRecord(tc.Name, argJSON, body, terr))
 		}
 	}
-	ceil, src := turnPol.ToolRoundsCeiling()
+	a.exhaustToolRounds(bot, runID, msgs, rounds, ceil, src)
+}
+
+// exhaustToolRounds stops the run on the tool-round cap and keeps the
+// transcript for Continue. Continue starts a new run, which has its own count.
+func (a *App) exhaustToolRounds(bot store.Bot, runID string, msgs []model.Message, rounds, ceil int, src string) {
 	msg := toolRoundLimitBody(rounds, bot.ToolRounds, ceil, src)
 	a.holdResume(bot.ID, runID, msgs)
 	_, _ = a.finishRunStopped(runID, "error", msg, store.ErrorToolRounds, store.StopReasonToolRounds)
@@ -568,7 +584,7 @@ func (e *toolDeniedError) Error() string {
 }
 
 func callRecord(name string, args json.RawMessage, body string, terr error) store.ToolRecord {
-	rec := store.ToolRecord{Kind: "call", Name: name, Arguments: args, OK: terr == nil, Result: clip(body, 4000)}
+	rec := store.ToolRecord{Kind: "call", Name: name, Arguments: args, OK: terr == nil, Result: clip(audit.RedactText(body), 4000)}
 	var denied *toolDeniedError
 	if errors.As(terr, &denied) {
 		rec.OK = false

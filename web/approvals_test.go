@@ -770,3 +770,72 @@ saveRuleFromForm().then(function () {
 		t.Fatalf("rule sheet %s", out)
 	}
 }
+
+// TestForceAskCardsCountInTheBadge fails if a git_push or create_pr card
+// from the permission list is left out of the list the header badge and
+// the thread render, or if that list's count is zero while the card is open.
+func TestForceAskCardsCountInTheBadge(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	src := ClientSource()
+	if !strings.Contains(src, `brokerCall("/api/permissions")`) {
+		t.Fatal("approval poll does not read permission cards")
+	}
+	if !strings.Contains(src, "approvalBadgeCount(items)") {
+		t.Fatal("header badge does not use approvalBadgeCount")
+	}
+	pure, err := json.Marshal(between(t, src, "// approvals-pure:begin", "// approvals-pure:end"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(`
+const push = {id:"4911bc51-b146-442b-b443-472b5cd5aaf4", bot_id:"bot-1", run_id:"run-1", tool:"git_push", arguments:{repo:"acme/widgets", branch:"feature", remote:"https://github.com/acme/widgets.git"}};
+const merged = mergePermissionApprovals([], [push]);
+if (approvalBadgeCount(merged) === 0) throw new Error("badge is zero");
+if (merged.length !== 1 || merged[0].origin !== "permission" || merged[0].tool !== "git_push") throw new Error("missing push card");
+if (merged[0].command.indexOf("git push") < 0) throw new Error("command " + merged[0].command);
+if ((merged[0].allowed_scopes || []).join(",") !== "once") throw new Error("scopes");
+if (approvalActions(merged[0]).approve !== "once") throw new Error("approve " + approvalActions(merged[0]).approve);
+const allow = permissionDecisionRequest(merged[0], "approve");
+if (!allow || allow.body !== "{\"decision\":\"allow_once\"}") throw new Error("allow " + (allow && allow.body));
+if (allow.path.indexOf("/api/bots/bot-1/runs/run-1/permissions/4911bc51-b146-442b-b443-472b5cd5aaf4") < 0) throw new Error(allow.path);
+const deny = permissionDecisionRequest(merged[0], "deny");
+if (!deny || deny.body !== "{\"decision\":\"deny\"}") throw new Error("deny");
+const both = mergePermissionApprovals(merged, [{id:"pr1", bot_id:"bot-1", run_id:"run-1", tool:"create_pr", arguments:{repo:"acme/widgets", head:"feature", base:"main"}}]);
+if (approvalBadgeCount(both) !== 2 || both[1].tool !== "create_pr") throw new Error("create_pr missing");
+const kept = mergePermissionApprovals([{id:"p_hook", bot_id:"bot-1", tool:"shell", level:"high"}], [{id:"p_hook", tool:"git_push", bot_id:"bot-1", run_id:"run-1"}]);
+if (kept.length !== 1 || kept[0].tool !== "shell") throw new Error("duplicate id");
+const other = mergePermissionApprovals([], [{id:"bash", tool:"Bash", bot_id:"bot-1", run_id:"run-1"}]);
+if (approvalBadgeCount(other) !== 0) throw new Error("other tool counted");
+if (permissionDecisionRequest({id:"p", origin:"hook"}, "approve") !== null) throw new Error("hook routed as permission");
+this.out = "ok";
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `const vm = require("vm");
+const pure = ` + string(pure) + `;
+const body = ` + string(body) + `;
+const ctx = {};
+vm.createContext(ctx);
+try {
+  vm.runInContext(pure + "\n" + body, ctx);
+} catch (e) {
+  ctx.err = String(e && e.stack || e);
+}
+console.log(JSON.stringify({out: ctx.out || "", err: ctx.err || ""}));
+`
+	out := runNode(t, node, script)
+	var got struct {
+		Out string `json:"out"`
+		Err string `json:"err"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decode %v: %s", err, out)
+	}
+	if got.Err != "" || got.Out != "ok" {
+		t.Fatalf("badge merge out=%q err=%s", got.Out, got.Err)
+	}
+}

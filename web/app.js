@@ -2168,6 +2168,7 @@ function settlePermission(id, decision, source, fromServer) {
 
 function showPermissionDecision(payload) {
   if (!payload) return;
+  if (payload.tool === "git_push" || payload.tool === "create_pr") return;
   const id = payload.id ? String(payload.id) : "";
   if (!id) return;
   if (!permCards.has(id)) {
@@ -2395,6 +2396,7 @@ async function loadPendingPermissions(runId) {
   const streaming = !!(runId && state.streaming === runId);
   for (const p of (data && data.pending) || []) {
     if (!p) continue;
+    if (p.tool === "git_push" || p.tool === "create_pr") continue;
     const jobCard = p.persistent === true || (typeof p.run_id === "string" && p.run_id.indexOf("job:") === 0);
     if (jobCard || (streaming && p.run_id === runId)) showPermissionRequest(p, p.run_id || runId);
   }
@@ -2528,7 +2530,7 @@ async function follow(runId) {
           else live.append(el("div", "live-tool", textLine));
         } else if (event === "permission_request") {
           if (payload && payload.tool) state.liveTool = payload.tool;
-          showPermissionRequest(payload, runId);
+          if (!payload || (payload.tool !== "git_push" && payload.tool !== "create_pr")) showPermissionRequest(payload, runId);
           if (!state.stop || state.stop.phase !== "stopping") setWorking(true);
           paintSubline(currentBot());
         } else if (event === "permission_decision") {
@@ -7469,6 +7471,60 @@ function ruleSheetSaveError(res) {
   const message = String(data.error || data.message || "Couldn't save this rule.");
   return { message: message, invalid: false };
 }
+function approvalBadgeCount(items) {
+  return (items || []).length;
+}
+function permissionCommand(p) {
+  const args = (p && p.arguments && typeof p.arguments === "object") ? p.arguments : {};
+  if (p && p.tool === "git_push") {
+    const remote = args.remote ? String(args.remote) : "";
+    const branch = args.branch ? String(args.branch) : "";
+    return ("git push " + remote + (branch ? " " + branch : "")).trim();
+  }
+  if (p && p.tool === "create_pr") {
+    const repo = args.repo ? String(args.repo) : "";
+    const head = args.head ? String(args.head) : "";
+    const base = args.base ? String(args.base) : "";
+    return ("create_pr " + repo + " " + head + " → " + base).trim();
+  }
+  return "";
+}
+function permissionApprovalItem(p) {
+  if (!p || (p.tool !== "git_push" && p.tool !== "create_pr") || !p.id) return null;
+  return {
+    id: p.id,
+    bot_id: p.bot_id || "",
+    run_id: p.run_id || "",
+    tool: p.tool,
+    command: permissionCommand(p),
+    argv: [p.tool],
+    level: "high",
+    hard_ask: true,
+    eligible: false,
+    allowed_scopes: ["once"],
+    origin: "permission"
+  };
+}
+function mergePermissionApprovals(hookItems, permItems) {
+  const base = (hookItems || []).slice();
+  const seen = {};
+  base.forEach(function (item) { if (item && item.id) seen[item.id] = true; });
+  (permItems || []).forEach(function (p) {
+    const item = permissionApprovalItem(p);
+    if (!item || seen[item.id]) return;
+    seen[item.id] = true;
+    base.push(item);
+  });
+  return base;
+}
+function permissionDecisionRequest(item, decision) {
+  if (!item || item.origin !== "permission") return null;
+  const verb = decision === "deny" ? "deny" : "allow_once";
+  return {
+    path: "/api/bots/" + encodeURIComponent(item.bot_id || "") + "/runs/" + encodeURIComponent(item.run_id || "") + "/permissions/" + encodeURIComponent(item.id || ""),
+    body: JSON.stringify({ decision: verb })
+  };
+}
 function firstIdenticalId(items, item) {
   const key = identicalKey(item);
   if (!key) return "";
@@ -7670,7 +7726,7 @@ function guardAnswer(ev) {
 }
 function paintApprovalButtons() {
   const items = approvalItems || [];
-  const n = items.length;
+  const n = approvalBadgeCount(items);
   let c = 0;
   for (let i = 0; i < items.length; i++) if (items[i].level === "critical") c += 1;
   const down = approvalsUnreachable();
@@ -8336,8 +8392,10 @@ async function postDecision(item, decision, scope) {
   const ui = ensureUI(item.id);
   ui.lastTry = { decision: decision, scope: scope || "once" };
   ui.sendError = false;
-  const body = decision === "deny" ? DENY_BODY : JSON.stringify({ decision: "approve", scope: scope || "once" });
-  const res = await brokerCall("/api/permbroker/pending/" + encodeURIComponent(item.id), { method: "POST", body: body });
+  const perm = permissionDecisionRequest(item, decision);
+  const path = perm ? perm.path : ("/api/permbroker/pending/" + encodeURIComponent(item.id));
+  const body = perm ? perm.body : (decision === "deny" ? DENY_BODY : JSON.stringify({ decision: "approve", scope: scope || "once" }));
+  const res = await brokerCall(path, { method: "POST", body: body });
   if (res.network) {
     ui.sendError = true;
     uiRev += 1;
@@ -9325,16 +9383,23 @@ async function pollApprovals() {
   approvals.polling = true;
   try {
     const pending = await brokerCall("/api/permbroker/pending");
+    let hookItems = null;
     if (pending.network) {
       approvals.netDown = true;
     } else if (pending.status === 200) {
       approvals.netDown = false;
       approvals.polled = true;
-      approvalItems = (pending.data && pending.data.pending) || [];
+      hookItems = (pending.data && pending.data.pending) || [];
     } else if (pending.status === 403 || pending.status === 404) {
       approvals.netDown = false;
       approvals.polled = true;
-      approvalItems = [];
+      hookItems = [];
+    }
+    if (hookItems !== null) {
+      let permItems = [];
+      const perms = await brokerCall("/api/permissions");
+      if (!perms.network && perms.status === 200) permItems = (perms.data && perms.data.pending) || [];
+      approvalItems = mergePermissionApprovals(hookItems, permItems);
     }
     const rules = await brokerCall("/api/permbroker/rules");
     if (rules.status === 200 && rules.data) {

@@ -13,15 +13,24 @@ import (
 const (
 	jailGoMod   = "/lgb/go/mod"
 	jailGoCache = "/lgb/go/cache"
+
+	goModuleProxyHost = "proxy.golang.org"
+	goModuleSumHost   = "sum.golang.org"
+	goModuleProxy     = "https://proxy.golang.org"
+	goModuleSumDB     = "sum.golang.org"
 )
 
 // applyJailGoEnv sets the toolchain environment and, on Linux, bind-mounts
 // the module and build caches. Cache directories stay under the bot data
 // directory when that path is safe. Otherwise they stay in the prep directory
-// and the event says the cache is ephemeral. GOPROXY and GOTOOLCHAIN come
-// from the request, which policy has already narrowed. Empty values use the
-// defaults. GOSUMDB is off. GOENV=off ignores a go env file. The go wrapper
-// sets the same values again so a command prefix cannot replace them.
+// and the event says the cache is ephemeral. GOTOOLCHAIN and GOFLAGS come
+// from the request, which policy has already narrowed. GOPROXY and GOSUMDB
+// use the public module proxy and checksum database when net_allow already
+// lists both module hosts. Otherwise GOPROXY keeps the request value, empty
+// means off, and GOSUMDB stays off. When the proxy stays off, the event
+// names the net_allow entries that are absent. GOENV=off ignores a go env
+// file. The go wrapper sets the same values again so a command prefix
+// cannot replace them.
 func applyJailGoEnv(p *prepared, req Request, workspace, rw string) error {
 	if p == nil {
 		return fmt.Errorf("go env unavailable")
@@ -30,10 +39,7 @@ func applyJailGoEnv(p *prepared, req Request, workspace, rw string) error {
 	if err != nil {
 		return err
 	}
-	proxy := strings.TrimSpace(req.GoProxy)
-	if proxy == "" {
-		proxy = "off"
-	}
+	proxy, sum, missing := jailModuleEnv(req)
 	tool := strings.TrimSpace(req.GoToolchain)
 	if tool == "" {
 		tool = "local"
@@ -62,14 +68,17 @@ func applyJailGoEnv(p *prepared, req Request, workspace, rw string) error {
 		"GOPROXY=" + proxy,
 		"GOTOOLCHAIN=" + tool,
 		"GOFLAGS=" + flags,
-		"GOSUMDB=off",
+		"GOSUMDB=" + sum,
 		"GOENV=off",
 		"GOWORK=off",
 	}
 	p.env = append(p.env, lines...)
 	p.goLines = append([]string(nil), lines...)
-	detail := fmt.Sprintf("GOMODCACHE=%s GOCACHE=%s GOPROXY=%s GOTOOLCHAIN=%s GOFLAGS=%s GOSUMDB=off",
-		mod, cache, redactGoProxy(proxy), tool, flags)
+	detail := fmt.Sprintf("GOMODCACHE=%s GOCACHE=%s GOPROXY=%s GOTOOLCHAIN=%s GOFLAGS=%s GOSUMDB=%s",
+		mod, cache, redactGoProxy(proxy), tool, flags, sum)
+	if missing != "" {
+		detail += " " + missing
+	}
 	ev := Event{Kind: "jail_go_env", Detail: detail}
 	if ephemeral {
 		ev.Detail += " cache=ephemeral"
@@ -117,10 +126,7 @@ func installGoWrap(p *prepared, ro, rw string, req Request) error {
 	if real == "" || len(targets) == 0 {
 		return nil
 	}
-	proxy := strings.TrimSpace(req.GoProxy)
-	if proxy == "" {
-		proxy = "off"
-	}
+	proxy, sum, _ := jailModuleEnv(req)
 	tool := strings.TrimSpace(req.GoToolchain)
 	if tool == "" {
 		tool = "local"
@@ -133,7 +139,7 @@ func installGoWrap(p *prepared, ro, rw string, req Request) error {
 	if cache == "" {
 		cache = jailGoCache
 	}
-	if err := writeExec(filepath.Join(ro, "gowrap"), goWrap(proxy, tool, req.GoFlags, "off", mod, cache, goRootOf(real))); err != nil {
+	if err := writeExec(filepath.Join(ro, "gowrap"), goWrap(proxy, tool, req.GoFlags, sum, mod, cache, goRootOf(real))); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(rw, "bin"), 0o755); err != nil {
@@ -286,6 +292,39 @@ func symlinkOnPath(path string) bool {
 		}
 		cur = next
 	}
+}
+
+// jailModuleEnv is the GOPROXY and GOSUMDB pair for one jail.
+// Both module hosts in net_allow select the public proxy and checksum
+// database. Otherwise the request proxy is kept, empty means off, and
+// GOSUMDB stays off. missing names the absent net_allow entries when the
+// proxy stays off.
+func jailModuleEnv(req Request) (proxy, sum, missing string) {
+	proxy = strings.TrimSpace(req.GoProxy)
+	if proxy == "" {
+		proxy = "off"
+	}
+	sum = "off"
+	allow := setOf(req.NetAllow)
+	hasProxy := allow[goModuleProxyHost]
+	hasSum := allow[goModuleSumHost]
+	if hasProxy && hasSum {
+		return goModuleProxy, goModuleSumDB, ""
+	}
+	if proxy != "off" {
+		return proxy, sum, ""
+	}
+	var miss []string
+	if !hasProxy {
+		miss = append(miss, goModuleProxyHost)
+	}
+	if !hasSum {
+		miss = append(miss, goModuleSumHost)
+	}
+	if len(miss) > 0 {
+		missing = "net_allow missing " + strings.Join(miss, ", ")
+	}
+	return proxy, sum, missing
 }
 
 func redactGoProxy(raw string) string {

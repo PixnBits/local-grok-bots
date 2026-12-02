@@ -19,8 +19,12 @@ func TestNormalizeRepos(t *testing.T) {
 
 func TestCommitAuthor(t *testing.T) {
 	name, email, err := CommitAuthor("Ada", "", "")
-	if err != nil || name != "Ada" || email != "Ada@users.noreply" {
+	if err != nil || name != "Ada" || email != "Ada@users.noreply.github.com" {
 		t.Fatalf("%s %s %v", name, email, err)
+	}
+	name, email, err = CommitAuthor("Ada", "", "{name}@users.noreply")
+	if err != nil || name != "Ada" || email != "Ada@users.noreply" {
+		t.Fatalf("short template %s %s %v", name, email, err)
 	}
 	name, email, err = CommitAuthor("Ada", "ci-bot", "{name}@users.noreply.github.com")
 	if err != nil || name != "ci-bot" || email != "ci-bot@users.noreply.github.com" {

@@ -117,6 +117,42 @@ func TestRedactTextCatchesRealShapes(t *testing.T) {
 	}
 }
 
+func TestRedactUserinfoURLs(t *testing.T) {
+	userPass := "https://bot:lgb-fake-remote-token@github.example/acme/widgets.git"
+	tokenOnly := "https://lgb-fake-remote-token@github.example/acme/widgets.git"
+	plain := "https://github.example/acme/widgets.git"
+	scp := "git@github.example:acme/widgets.git"
+	want := "https://redacted@github.example/acme/widgets.git"
+	for _, fn := range []struct {
+		name string
+		fn   func(string) string
+	}{
+		{"Redact", Redact},
+		{"RedactText", RedactText},
+	} {
+		if got := fn.fn(userPass); got != want {
+			t.Fatalf("%s user:pass %q", fn.name, got)
+		}
+		if got := fn.fn(tokenOnly); got != want {
+			t.Fatalf("%s userinfo %q", fn.name, got)
+		}
+		if got := fn.fn(plain); got != plain {
+			t.Fatalf("%s plain %q", fn.name, got)
+		}
+		if got := fn.fn(scp); got != scp {
+			t.Fatalf("%s scp %q", fn.name, got)
+		}
+		listing := "origin\t" + userPass + " (fetch)\norigin\t" + tokenOnly + " (push)\n"
+		got := fn.fn(listing)
+		if strings.Contains(got, "lgb-fake-remote-token") || strings.Contains(got, "bot:lgb-fake-remote-token") {
+			t.Fatalf("%s listing still had userinfo: %q", fn.name, got)
+		}
+		if !strings.Contains(got, "https://redacted@github.example/acme/widgets.git") {
+			t.Fatalf("%s listing %q", fn.name, got)
+		}
+	}
+}
+
 func TestRedactValueWalksNestedValuesAndKeepsJSONTypes(t *testing.T) {
 	ant, _, _, xai, _, _, lgbr, adminTok, _, _ := fakeSecrets()
 	got := RedactValue(map[string]any{

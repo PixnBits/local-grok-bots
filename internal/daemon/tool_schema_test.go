@@ -77,7 +77,7 @@ func TestToolSchemasComplete(t *testing.T) {
 		if tool.Name != "run_shell" {
 			continue
 		}
-		if tool.Description != runShellDescOff || strings.Contains(tool.Description, "background") {
+		if tool.Description != runShellDescOff || strings.Contains(tool.Description, "background") || !strings.Contains(tool.Description, "/work/.tmp") {
 			t.Errorf("run_shell description %q", tool.Description)
 		}
 		props, _ := tool.Parameters["properties"].(map[string]any)
@@ -91,7 +91,7 @@ func TestToolSchemasComplete(t *testing.T) {
 		if tool.Name != "run_shell" {
 			continue
 		}
-		if !strings.Contains(tool.Description, "approval card") || !strings.Contains(tool.Description, "background") || strings.Contains(tool.Description, "git push, and SSH") {
+		if !strings.Contains(tool.Description, "approval card") || !strings.Contains(tool.Description, "background") || !strings.Contains(tool.Description, "/work/.tmp") || strings.Contains(tool.Description, "git push, and SSH") {
 			t.Errorf("jobs run_shell description %q", tool.Description)
 		}
 		props, _ := tool.Parameters["properties"].(map[string]any)

@@ -135,6 +135,14 @@ func workspaceRel(root, p string) (string, error) {
 		return "", errors.New("invalid path")
 	}
 	p = filepath.Clean(p)
+	// A shell sees the workspace at /work. Map that jail path back here,
+	// then keep the escape check on the host path.
+	const jailWork = "/work"
+	if p == jailWork {
+		p = "."
+	} else if rest, ok := strings.CutPrefix(p, jailWork+"/"); ok {
+		p = filepath.Clean(rest)
+	}
 	if filepath.IsAbs(p) {
 		rel, err := filepath.Rel(root, p)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -145,7 +153,12 @@ func workspaceRel(root, p string) (string, error) {
 	if p == "." || p == ".." || strings.HasPrefix(p, ".."+string(filepath.Separator)) {
 		return "", errors.New("path escapes workspace")
 	}
-	return p, nil
+	host := filepath.Clean(filepath.Join(root, p))
+	rel, err := filepath.Rel(root, host)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errors.New("path escapes workspace")
+	}
+	return rel, nil
 }
 
 func countArg(v any) (int, bool, error) {
