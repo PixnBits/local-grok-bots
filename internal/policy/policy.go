@@ -205,7 +205,8 @@ type Policy struct {
 	DecisionKeepAlive      any
 	DecisionKeepAliveSet   bool
 	// DecisionTimeoutCap clamps DecisionTimeout. Managed policy only.
-	// Zero means there is no cap. The default timeout stays 4s.
+	// Zero means there is no cap. The stored timeout is the minimum of
+	// the configured timeout, DecisionMaxTimeout, and this cap when set.
 	DecisionTimeoutCap time.Duration
 	// ManagedBypass is true only when managed policy set an always-allow mode.
 	ManagedBypass bool
@@ -1657,12 +1658,27 @@ func (p *Policy) applyDecisionModel(doc *decisionModelDoc, trusted bool) error {
 		return err
 	}
 	if p.DecisionEnabled && p.DecisionTimeout <= 0 {
-		p.DecisionTimeout = 4 * time.Second
+		p.DecisionTimeout = permbroker.DecisionMaxTimeout
 	}
-	if p.DecisionTimeoutCap > 0 && p.DecisionTimeout > p.DecisionTimeoutCap {
-		p.DecisionTimeout = p.DecisionTimeoutCap
-	}
+	p.DecisionTimeout = clampDecisionTimeout(p.DecisionTimeout, p.DecisionTimeoutCap)
 	return permbroker.CheckDecisionEndpoint(p.DecisionEndpoint, p.DecisionEnabled)
+}
+
+// clampDecisionTimeout stores the minimum of the configured timeout, the
+// hard max, and the managed cap when the cap is set. A cap above the hard
+// max does not raise it. Zero stays zero so a disabled, unset timeout is
+// not filled here. A huge value such as 1h is clamped, not rejected.
+func clampDecisionTimeout(d, cap time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	if d > permbroker.DecisionMaxTimeout {
+		d = permbroker.DecisionMaxTimeout
+	}
+	if cap > 0 && d > cap {
+		d = cap
+	}
+	return d
 }
 
 // takeDecisionOptions validates num_ctx, temperature, num_predict,

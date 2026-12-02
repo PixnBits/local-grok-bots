@@ -42,7 +42,7 @@ model = "small"
 model_may_allow = true
 `)
 	p, err = Load(Options{Path: path})
-	if err != nil || !p.DecisionEnabled || p.DecisionEndpoint != "http://127.0.0.1:11434/api/chat" || p.DecisionModel != "small" || p.DecisionTimeout != 4*time.Second || p.DecisionMayAllow {
+	if err != nil || !p.DecisionEnabled || p.DecisionEndpoint != "http://127.0.0.1:11434/api/chat" || p.DecisionModel != "small" || p.DecisionTimeout != 2*time.Second || p.DecisionMayAllow {
 		t.Fatalf("err=%v enabled=%v endpoint=%q model=%q timeout=%s may=%v warnings=%v", err, p.DecisionEnabled, p.DecisionEndpoint, p.DecisionModel, p.DecisionTimeout, p.DecisionMayAllow, p.Warnings)
 	}
 	if !strings.Contains(strings.Join(p.Warnings, "\n"), "model_may_allow") {
@@ -154,7 +154,7 @@ keep_alive = "5m"
 timeout_cap = "800ms"
 `)
 	p, err := Load(Options{Path: local})
-	if err != nil || p.DecisionTimeout != time.Hour {
+	if err != nil || p.DecisionTimeout != 2*time.Second {
 		t.Fatalf("local err=%v timeout=%s warnings=%v", err, p.DecisionTimeout, p.Warnings)
 	}
 	opts, err := p.EffectiveDecisionOptions()
@@ -186,6 +186,14 @@ timeout_cap = "800ms"
 	opts, err = p.EffectiveDecisionOptions()
 	if err != nil || opts.NumCtx != 2048 || opts.Temperature != 0 || opts.NumPredict != 16 || opts.KeepAlive != int64(-1) {
 		t.Fatalf("managed %+v err %v", opts, err)
+	}
+	highCap := writePolicyFile(t, "high-cap.toml", `
+[cli.permission.decision_model]
+timeout_cap = "10s"
+`)
+	p, err = Load(Options{Path: local, ManagedPath: highCap})
+	if err != nil || p.DecisionTimeout != 2*time.Second {
+		t.Fatalf("hard max err=%v timeout=%s", err, p.DecisionTimeout)
 	}
 
 	huge := writePolicyFile(t, "huge.toml", `

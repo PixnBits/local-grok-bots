@@ -37,6 +37,10 @@ const (
 	DecisionSeed = 7
 	// DecisionDefaultKeepAlive is the keep_alive sent when policy does not set one.
 	DecisionDefaultKeepAlive = "30m"
+	// DecisionMaxTimeout is the longest decision-model call. A configured
+	// timeout above this is clamped, including when no managed cap is set.
+	// The enabled-and-unset default is the same duration.
+	DecisionMaxTimeout = 2 * time.Second
 )
 
 // decisionFormat is the Ollama grammar. The broker still parses the reply.
@@ -191,17 +195,15 @@ func CheckDecisionEndpoint(endpoint string, enabled bool) error {
 	return nil
 }
 
-// NewDecisionModel checks the endpoint and fills a 4s timeout when
-// the caller passes zero. Redirects are not followed: a redirect can
-// leave loopback.
+// NewDecisionModel checks the endpoint and fills DecisionMaxTimeout when
+// the caller passes zero or a longer timeout. Redirects are not followed:
+// a redirect can leave loopback.
 func NewDecisionModel(endpoint, model string, timeout time.Duration) (*DecisionModel, error) {
 	endpoint = strings.TrimSpace(endpoint)
 	if err := loopbackEndpoint(endpoint); err != nil {
 		return nil, ErrDecisionEndpoint
 	}
-	if timeout <= 0 {
-		timeout = 4 * time.Second
-	}
+	timeout = decisionCallTimeout(timeout)
 	opts := DefaultDecisionOptions()
 	return &DecisionModel{
 		Endpoint:    endpoint,
@@ -223,6 +225,16 @@ func refuseDecisionRedirect(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// decisionCallTimeout is the timeout a call may use. Zero and any value
+// above DecisionMaxTimeout become DecisionMaxTimeout. A shorter positive
+// timeout, including a managed cap below the max, is kept.
+func decisionCallTimeout(timeout time.Duration) time.Duration {
+	if timeout <= 0 || timeout > DecisionMaxTimeout {
+		return DecisionMaxTimeout
+	}
+	return timeout
+}
+
 func (m *DecisionModel) Decide(ctx context.Context, in DecisionInput) DecisionResult {
 	start := time.Now()
 	closed := func(reason string) DecisionResult {
@@ -234,10 +246,7 @@ func (m *DecisionModel) Decide(ctx context.Context, in DecisionInput) DecisionRe
 	if err := m.readyOptions(); err != nil {
 		return closed("options")
 	}
-	timeout := m.Timeout
-	if timeout <= 0 {
-		timeout = 4 * time.Second
-	}
+	timeout := decisionCallTimeout(m.Timeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	body, promptHash, err := m.requestBody(in)
@@ -272,9 +281,17 @@ func (m *DecisionModel) Decide(ctx context.Context, in DecisionInput) DecisionRe
 		out.PromptHash = promptHash
 		return out
 	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, decisionBodyLimit))
+	// Read one byte past the cap. A body that fills the window and
+	// continues must not parse as allow. The extra byte is the bound:
+	// the rest of the body is not buffered.
+	raw, err := io.ReadAll(io.LimitReader(res.Body, decisionBodyLimit+1))
 	if err != nil {
 		out := closed("transport")
+		out.PromptHash = promptHash
+		return out
+	}
+	if len(raw) > decisionBodyLimit {
+		out := closed("oversize")
 		out.PromptHash = promptHash
 		return out
 	}
