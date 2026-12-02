@@ -467,12 +467,21 @@ func filterArgv(argv []string) bool {
 func headTailOK(rest []string) bool {
 	f := fs("-q --quiet -z --zero-terminated", "-n --lines -c --bytes")
 	f.nums = true
+	// GNU head and tail accept -10 as -n 10. The shared flag parser
+	// treats -10 as -1 with an attached 0, so the numeric check never
+	// sees it. Expand it here only. Git log and show keep the shared parser.
+	expanded := make([]string, 0, len(rest))
 	for _, a := range rest {
 		if a == "-f" || a == "--follow" || strings.HasPrefix(a, "--follow") {
 			return false
 		}
+		if numFlag(a) {
+			expanded = append(expanded, "-n", a[1:])
+			continue
+		}
+		expanded = append(expanded, a)
 	}
-	pos, ok := f.ok(rest)
+	pos, ok := f.ok(expanded)
 	return ok && len(pathTokens(pos)) == 0
 }
 

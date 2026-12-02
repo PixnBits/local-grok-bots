@@ -517,6 +517,106 @@ literal, eligible, non-compound command that is not critical and has
 no git risk, on Linux, for a bot whose workspace and git baseline still
 match. That guard does not itself allow the call.
 
+## Decision model
+
+The optional decision model is off unless policy turns it on. It is a
+separate stage from the classifier. The classifier still only raises a
+level. Static tables and that raise still run. The model then chooses
+allow, deny, or ask. The jail is still the boundary.
+
+```toml
+[cli.permission.decision_model]
+enabled = false
+endpoint = "http://127.0.0.1:11434/api/chat"
+model = "..."
+# timeout = "2s"          # default when enabled and unset; hard max
+# model_may_allow = false # managed policy only
+```
+
+The endpoint, when set, must be loopback `http` or `https`, the same
+rule as the classifier. A non-loopback URL is a config error. An
+enabled model with an empty endpoint is the same error. The daemon
+calls it only when `enabled` is true. The default timeout is 2
+seconds, and that is also the hard max. A longer timeout is clamped.
+A redirect is not followed.
+
+The call sees the tool name, redacted argv (at most 32 items, each cut
+at 200 characters), path arguments named `file_path`, `path`, or
+`notebook_path` (at most 16), the level, and short redacted user text
+and bot description (each cut at 200). It does not see the environment,
+the raw command, or file contents. An `/api/chat` URL is an Ollama chat
+call. The user message is one JSON object, `{"call":{...}}`, and the
+system prompt says every value in it is untrusted data. The body sets
+`stream` false, `think` false, and `format` to a JSON schema whose
+required `verdict` is `allow`, `ask`, or `deny`. Optional `reason_code`
+is `safe`, `unsafe`, `unsure`, or `injection`. `additionalProperties`
+is false. `options` sends `num_ctx` (default 4096, at most 8192),
+`temperature` 0, `seed` 7, and `num_predict` (default 16, at most 48).
+`keep_alive` defaults to `30m`. `-1`, an integer number of seconds, or
+a Go duration is accepted. Any other loopback path receives the context
+JSON at the top level and may include `model` when one is set. The
+reply is one JSON object, `{"verdict":"allow"|"ask"|"deny"}`, with an
+optional `reason_code`, and nothing after it, at most 8 KiB. The broker
+reads one byte past that cap. A longer body is an ask and is not parsed.
+The grammar is not trusted. A bad, truncated, oversized, or unknown
+reply is an ask. The audit stores the verdict and the reason
+code. An Ollama chat reply is accepted when `message.content` is that
+same object.
+
+`num_ctx`, `temperature`, `num_predict`, `keep_alive`, and `timeout_cap`
+are stored only from the managed policy file, same as `model_may_allow`.
+A valid local value is ignored, and the daemon logs a warning. An
+out-of-range value refuses startup and clears the decider. A call with
+a bad shape asks and does not send HTTP. `timeout_cap`, when set, is
+applied with the hard max: the stored timeout is the minimum of the
+configured timeout, 2 seconds, and the cap. A cap above 2 seconds does
+not raise the max. A bad timeout string is still a load warning. A bad
+cap is not. A reload that fails to load, including a non-loopback
+endpoint, clears the live decider.
+
+`model_may_allow` is stored only from the managed policy file. The same
+key in the local file is ignored, and the daemon logs a warning. Keys
+merge: a present key replaces that key. A managed file that sets only
+`model_may_allow` does not clear a local endpoint or turn the model
+off. When the flag is false, a model allow is an ask. When it is true,
+a model allow of one command is an allow only for a literal, eligible,
+non-compound command that is not critical and has no git risk, on
+Linux. Any other single-command allow is an ask.
+
+A shell compound is split only on an unquoted `|` or `&&`. A leading
+literal `cd` under `/work` may be peeled when the directory stays
+inside the workspace. `;`, `||`, a redirection, a substitution, a
+subshell, braces, a background job, a heredoc, a newline, or an
+unbalanced quote is not split. The whole command then asks, and the
+model is not called when a decider is installed. With no decider, that
+command stays on the old path.
+
+Guards run on every part first. A critical part, git risk, or a
+non-literal word asks with no model call. When every part is in the
+read-only table, including a stdin filter such as `grep -n x` or
+`head -10`, the whole command is allowed with actor `auto_readonly`
+and no model call. Otherwise one model call covers the whole command.
+The call includes the parts and which of them already passed the
+read-only table. An allow stands only when every part that is not
+read-only is eligible. A model deny of a compound is an ask. A model
+ask, a timeout, a transport error, or a bad reply is an ask and does
+not fall through.
+
+A timeout, a transport error, a non-2xx status, a non-loopback URL at
+call time, or a reply that is not that object is an ask. That ask does
+not fall through to the ceiling, to read-only auto-allow, or to an
+allow rule. A model deny of one command is a deny. A failed audit
+write on a model allow is a deny. One audit row records the parts and,
+when a call happened, the model verdict, the prompt hash, and the
+latency. Pinning the model digest is a follow-up.
+
+A deny rule, the hard deny of credential output and hook-path changes,
+a one-time human approval, and an ask rule still run first. The model
+does not run for a resumed approval, and it does not run again for a
+consumed one-time approval. The audit row uses source `model` and actor
+`model`. The hook reason stays the usual deny or pending text. The
+model reason is stored on the card.
+
 ## Risk levels
 
 The shipped table is `builtin-2026-11-30.1`. The five levels are
@@ -563,8 +663,9 @@ remaining part must be in the set. A pipe is allowed only when every
 part is in the set. The audit row is `decision=allow` and
 `actor=auto_readonly`. A failed audit write does not allow. The
 classifier can raise a level or time out. It cannot be the reason for
-an allow. The Linux literal check used by other non-human allows still
-applies.
+an allow. An enabled decision model does not fall through to this
+allow. A model failure asks. The Linux literal check used by other
+non-human allows still applies.
 
 ## Auto-approval ceiling
 
@@ -593,12 +694,18 @@ only reason, as below.
 
 Evaluate order for this check is deny, then a hard deny of credential
 output and of hook-path changes when a ceiling is set, then a one-time
-human approval, then an ask rule, then the ceiling. Read-only auto-allow,
-when its own knob is on, is the next check. It does not widen this
-ceiling. A one-time approval
-is consumed before the ask rule, so the next identical call asks again.
-An ask rule still wins over the ceiling, including a pattern or legacy
-ask. It does not win over the hard deny.
+human approval, then an ask rule, then the decision model when it is
+enabled, then the ceiling. Read-only auto-allow, when its own knob is
+on, is the next check after the model. It does not widen this ceiling.
+The model does not run on a resumed approval. A model deny, a model
+ask, and a model failure do not fall through to the ceiling or to
+read-only auto-allow. A model allow is an allow only when managed
+`model_may_allow` is on and the command is a literal, eligible,
+non-compound call that is not critical and has no git risk, on Linux.
+Any other model allow is an ask. A one-time approval is consumed before
+the ask rule, so the next identical call asks again. An ask rule still
+wins over the ceiling and over the decision model, including a pattern
+or legacy ask. It does not win over the hard deny.
 
 These are never auto-approved: a deny rule, an ask rule, an unclassified
 command, a parse error, a malformed or ambiguous command, a broker
@@ -1126,6 +1233,7 @@ go test -v ./web/... | grep -i skip
 - replacing a rule keeps both when the revoke fails
 - auto-allow asks when the OS is not Linux; a deny still denies
 - a classifier reply cannot lower a level, and it cannot allow a compound, critical, git-risk, non-literal, or ineligible command
+- a decision model is off unless policy enables it; a deny, an ask, a timeout, bad JSON, and a non-loopback URL do not fall through; a model allow is an ask unless managed `model_may_allow` is on and the command may be allowed; a deny rule, a one-time approval, and an ask rule win without calling the model
 - a nested `.gitattributes` or the system git config asks the same way as the root attributes file
 - broker routes and the other permission routes require an admin token, including when none is configured
 - resolved critical-path forms, including a relative `cd`, a symlink, and a glob

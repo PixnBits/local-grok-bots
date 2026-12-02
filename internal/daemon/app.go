@@ -420,6 +420,35 @@ func New(cfg config.Config, m model.Client) (*App, error) {
 		}
 		br.SetClassifier(clf)
 	}
+	if pol.DecisionEnabled {
+		timeout := pol.DecisionTimeout
+		if timeout <= 0 || timeout > permbroker.DecisionMaxTimeout {
+			timeout = permbroker.DecisionMaxTimeout
+		}
+		dm, derr := permbroker.NewDecisionModel(pol.DecisionEndpoint, pol.DecisionModel, timeout)
+		if derr != nil {
+			_ = br.Close()
+			st.Close()
+			_ = aud.Close()
+			cancel()
+			return nil, derr
+		}
+		opts, oerr := pol.EffectiveDecisionOptions()
+		if oerr != nil {
+			_ = br.Close()
+			st.Close()
+			_ = aud.Close()
+			cancel()
+			return nil, oerr
+		}
+		if uerr := dm.UseOptions(opts); uerr != nil {
+			_ = br.Close()
+			st.Close()
+			_ = aud.Close()
+			cancel()
+			return nil, uerr
+		}
+	}
 	a := &App{
 		cfg:        cfg,
 		logw:       logw,

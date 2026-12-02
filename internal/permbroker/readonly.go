@@ -55,6 +55,11 @@ func readonlyCommandOK(raw, cwd, workspace string) bool {
 	if parsed.Reason != "" && parsed.Reason != "compound" && parsed.Reason != "not eligible" {
 		return false
 	}
+	// A compound redirection is not a split, including >/dev/null.
+	// A single command may still use that one redirect.
+	if parsed.Compound && commandHasRedirect(raw) {
+		return false
+	}
 	ops := commandOperators(raw)
 	parts := parsed.Parts
 	if len(parts) == 0 && len(parsed.Argv) > 0 {
@@ -104,7 +109,9 @@ func readonlyPart(argv []string, cwd, workspace string) bool {
 	}
 	paths, _, ok := readFileShape(argv)
 	if !ok {
-		return false
+		// A stdin filter has no file operand. readFileShape rejects that
+		// shape. The filter table is the allowlist for it.
+		return filterArgv(argv)
 	}
 	for _, p := range paths {
 		if readonlyPathRefused(p) || !resolvesInside(p, cwd, workspace) {

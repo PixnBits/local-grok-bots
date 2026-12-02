@@ -244,8 +244,12 @@ type Engine struct {
 	audit      *fileAudit
 	auditor    Auditor
 	classifier Classifier
-	now        func() time.Time
-	critical   []string
+	// decider is the optional decision model. Nil leaves the static path.
+	// decisionMayAllow is cli.permission.decision_model.model_may_allow.
+	decider          DecisionDecider
+	decisionMayAllow bool
+	now              func() time.Time
+	critical         []string
 	// inspectHook runs outside the engine lock. Tests use it to stall one bot.
 	inspectHook func(context.Context, Request)
 	// hookGuard runs at the start of Evaluate, outside the lock.
@@ -323,8 +327,11 @@ type botCtx struct {
 	Home      string
 	UserHome  string
 	Env       []string
-	snapSet   bool
-	snapBlob  []byte
+	// Description is a redacted copy of the bot description. The decision
+	// model may see it. It is not a path and it is not the environment.
+	Description string
+	snapSet     bool
+	snapBlob    []byte
 }
 
 type hookID struct {
@@ -561,11 +568,12 @@ func (e *Engine) SetBotContext(bot, workspace string, repos []string) {
 	e.mu.Lock()
 	prev := e.bots[bot]
 	next := botCtx{
-		Workspace: workspace,
-		Repos:     append([]string(nil), repos...),
-		Home:      prev.Home,
-		UserHome:  prev.UserHome,
-		Env:       append([]string(nil), prev.Env...),
+		Workspace:   workspace,
+		Repos:       append([]string(nil), repos...),
+		Home:        prev.Home,
+		UserHome:    prev.UserHome,
+		Env:         append([]string(nil), prev.Env...),
+		Description: prev.Description,
 	}
 	if prev.Workspace == workspace && prev.snapSet {
 		next.snapSet = true
@@ -1488,7 +1496,14 @@ func (e *Engine) Evaluate(ctx context.Context, req Request) Decision {
 		return e.failClosed(req)
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			e.mu.Unlock()
+			locked = false
+		}
+	}
+	defer unlock()
 	if d, stop := e.cancelled(ctx, req, in); stop {
 		return d
 	}
@@ -1529,6 +1544,30 @@ func (e *Engine) Evaluate(ctx context.Context, req Request) Decision {
 			return d
 		}
 		return e.applyRule(req, in, rule)
+	}
+	// A splitable compound is decided before the single-command model
+	// call. An all-readonly pipeline allows with no model call. A
+	// handled compound does not fall through to the ceiling or a grant.
+	if d, handled := e.decideCompound(ctx, req, in, &locked, unlock); handled {
+		return d
+	}
+	// The decision model runs after a deny, a never-allow, a one-time
+	// approval, and an ask rule. It runs before the ceiling, read-only
+	// auto-allow, and allow rules. The HTTP call is not under the lock.
+	// A resumed approval replays the human decision and does not ask again.
+	if e.decider != nil && strings.TrimSpace(req.ResumeID) == "" {
+		decider := e.decider
+		mayAllow := e.decisionMayAllow
+		input := e.decisionInputLocked(req, in)
+		unlock()
+		result := decider.Decide(ctx, input)
+		e.mu.Lock()
+		locked = true
+		in = stampModelMeta(in, result)
+		if d, stop := e.cancelled(ctx, req, in); stop {
+			return d
+		}
+		return e.applyModelDecision(req, in, result, mayAllow)
 	}
 	if ceiling, ok := e.ceilingMatch(req, in); ok {
 		return e.allowByCeiling(req, in, ceiling)
@@ -1678,12 +1717,16 @@ func (e *Engine) ask(req Request, in inspected) Decision {
 // cannot wait. The audit row is "ask", not "deny": nothing was refused.
 func (e *Engine) finishAsk(req Request, in inspected, pendingID string) Decision {
 	reason := pendingReason(pendingID)
+	actor := "policy"
+	if in.DecisionActor != "" {
+		actor = in.DecisionActor
+	}
 	e.noteRequest(req, in)
 	e.noteOutcome(req, in, VerdictDeny, reason, pendingID, "")
-	e.auditDecision(req, in, "ask", reason, pendingID, "policy", "", "")
+	e.auditDecision(req, in, "ask", reason, pendingID, actor, "", "")
 	return Decision{
 		Verdict: VerdictDeny, Reason: reason, PendingID: pendingID,
-		Level: in.Level, Actor: "policy", RuleID: "", InputHash: in.Hash,
+		Level: in.Level, Actor: actor, RuleID: "", InputHash: in.Hash,
 		Eligible: in.Eligible, Compound: in.Compound,
 	}
 }
@@ -2382,6 +2425,15 @@ type inspected struct {
 	AuditSource   string
 	AuditCeiling  Level
 	AuditSeverity string
+	// DecisionActor replaces the default "policy" actor on an ask.
+	// Empty keeps that actor. The decision model sets "model".
+	DecisionActor string
+	// AuditParts, ModelDecision, PromptHash, and LatencyMS are copied
+	// onto the one audit row for this command.
+	AuditParts    []AuditPart
+	ModelDecision string
+	PromptHash    string
+	LatencyMS     *int64
 }
 
 func commandUsesGit(p Parse) bool {
@@ -2547,6 +2599,8 @@ func (e *Engine) auditDecision(req Request, in inspected, verdict, reason, pendi
 		Severity:       in.AuditSeverity,
 		TableVersion:   TableVersion,
 		RulesetVersion: e.rules.Version, Classifier: note, PeerUID: req.PeerUID, PeerPID: req.PeerPID,
+		Parts: copyAuditParts(in.AuditParts), ModelDecision: in.ModelDecision, PromptHash: in.PromptHash,
+		LatencyMS: copyLatency(in.LatencyMS),
 	}
 	row, err := e.audit.append(row)
 	if err != nil {

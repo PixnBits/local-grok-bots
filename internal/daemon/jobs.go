@@ -714,6 +714,7 @@ func (a *App) askJobStep(ctx context.Context, bot store.Bot, jobID, tool string,
 	ws := a.botWorkspace(bot.ID)
 	repos := a.effPol(bot.ID).EffectiveGitHubRepos(bot.GitHubAllow)
 	a.broker.SetBotContext(bot.ID, ws, repos)
+	a.noteBotDescription(bot.ID, bot.Description)
 	userHome, _ := os.UserHomeDir()
 	cliHome := ""
 	if a.ws != "" {
