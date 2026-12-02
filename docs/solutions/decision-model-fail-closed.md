@@ -101,16 +101,29 @@ Leave `flagSet.ok` alone: `git log -10` must stay rejected.
 ## Request options
 
 `/api/chat` always sends `think` false, `stream` false, and `format` as
-a JSON schema. `verdict` is required and is `allow`, `ask`, or `deny`.
-`reason_code` is optional and is `safe`, `unsafe`, `unsure`, or
-`injection`. There is no free-text `reason`: probe replies were cut
-mid-phrase, and each output token costs about 21 ms. `additionalProperties`
-is false. The broker still parses the reply strictly. The grammar is
-not trusted. Unknown field, trailing data, bad or missing verdict,
-unknown `reason_code`, truncated JSON, or non-JSON is ask, never allow.
+a JSON schema. `verdict` is required. It is `allow`, `ask`, or `deny`,
+and on the first round also `need_info`. `reason_code` is optional and
+is `safe`, `unsafe`, `unsure`, or `injection`. `explain` off keeps the
+schema without a free-text `reason`: a `reason` field is then an
+unknown field and asks. `explain` on adds an optional `reason` string.
+That text is redacted, clipped, and stored only as
+`model_reason_untrusted`. It is not a verdict and it is not shown as
+one. `additionalProperties` is false. The broker still parses the reply
+strictly. The grammar is not trusted. Unknown field, trailing data,
+bad or missing verdict, unknown `reason_code`, truncated JSON, or
+non-JSON is ask, never allow.
+
+`need_info` carries up to four path strings. Each path must be an
+argument of the command, must not be a secret name, and must stay
+inside the workspace. The read is at most 32 KiB per file and 64 KiB
+in total. The broker then calls the model once more, with the bytes
+only in the user message as untrusted data. A second `need_info`, a
+refused path, or any error asks. The audit row records path, digest,
+and size. It does not record the content.
 
 `options` always sends `num_ctx` (default 4096, valid 1..8192),
-`temperature` 0, `seed` 7, and `num_predict` (default 16, valid 1..48).
+`temperature` 0, `seed` 7, and `num_predict` (default 16, valid 1..48;
+with explain on and the key unset, default 96, valid 1..128).
 `keep_alive` defaults to `30m`. A Go duration, an integer number of
 seconds, or `-1` is valid. These keys are managed-only, same as
 `model_may_allow`. A valid local value is a warning and is ignored. An
@@ -119,12 +132,16 @@ startup. `Decide` also refuses to send an out-of-range shape: the call
 is an ask, reason `options`, and no HTTP. A zero `num_ctx` next to a
 set seed is explicit and bad. Do not send a chat body with no `num_ctx`.
 
-`timeout_cap` is managed-only. The effective timeout is the minimum of
-the configured timeout, `DecisionMaxTimeout` (2s), and `timeout_cap`
-when the cap is set. 2s is also the enabled-and-unset default. A value
-such as `1h` is clamped, not rejected. A cap above 2s does not raise
-the hard max. A bad timeout string such as `soon` stays a soft load
-warning. A bad `timeout_cap` does not.
+`timeout` in a local file is at most `DecisionMaxTimeout` (2s). That is
+also the enabled-and-unset default. Managed policy may set `timeout`
+up to `DecisionManagedMaxTimeout` (60s). `timeout_cap` is managed-only
+and can only lower the result. A value such as `1h` is clamped, not
+rejected. A cap above 2s does not raise a local timeout. A bad timeout
+string such as `soon` stays a soft load warning. A bad `timeout_cap`
+does not. `load_timeout` is managed-only (default 30s, at most 120s).
+It is the deadline for one `/api/chat` call when the model is not
+already loaded. A probe error keeps the normal timeout. A zero,
+negative, or unparseable `load_timeout` is `ErrDecisionConfig`.
 
 A reply longer than 8 KiB is an ask. Read 8 KiB plus one byte. If the
 extra byte is present, close the result (`oversize`) and do not parse.
@@ -132,9 +149,9 @@ A complete allow object that fills the window, then trailing bytes,
 must not allow.
 
 A policy reload whose `Load` returns an error clears the live decider.
-`failVoice` republishes startup policy and would otherwise install that
-model again. A bad endpoint on reload is `ErrDecisionEndpoint` and must
-leave no decider callable.
+A path-overlap error does the same. `failVoice` republishes startup
+policy and would otherwise install that model again. A bad endpoint on
+reload is `ErrDecisionEndpoint` and must leave no decider callable.
 
 The user message is `{"call":{...}}`. The system prompt says every value
 in that message is untrusted data. A non-chat endpoint still sends the
