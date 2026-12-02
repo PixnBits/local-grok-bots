@@ -184,6 +184,29 @@ type Policy struct {
 	ClassifierEndpoint string
 	ClassifierModel    string
 	ClassifierTimeout  time.Duration
+	// DecisionEnabled turns on the loopback decision model. The default
+	// is off. The model may allow, deny, or ask after the classifier
+	// raise. Allow is an ask unless DecisionMayAllow is set, and only
+	// managed policy can set that. A timeout or a bad reply asks.
+	// The model does not replace the jail.
+	DecisionEnabled  bool
+	DecisionEndpoint string
+	DecisionModel    string
+	DecisionTimeout  time.Duration
+	DecisionMayAllow bool
+	// Decision request options are stored only from managed policy.
+	// Unset keys use the broker defaults. A local value cannot change them.
+	DecisionNumCtx         int
+	DecisionNumCtxSet      bool
+	DecisionTemperature    float64
+	DecisionTemperatureSet bool
+	DecisionNumPredict     int
+	DecisionNumPredictSet  bool
+	DecisionKeepAlive      any
+	DecisionKeepAliveSet   bool
+	// DecisionTimeoutCap clamps DecisionTimeout. Managed policy only.
+	// Zero means there is no cap. The default timeout stays 4s.
+	DecisionTimeoutCap time.Duration
 	// ManagedBypass is true only when managed policy set an always-allow mode.
 	ManagedBypass bool
 	Pins          []Pin
@@ -1478,7 +1501,7 @@ func NormClaudeTransport(v string) (string, error) {
 var errBrokerConfig = errors.New("cli.permission.broker must be off or hook")
 
 func hardBrokerErr(err error) bool {
-	return errors.Is(err, errBrokerConfig) || errors.Is(err, errAllowCeiling) || errors.Is(err, errSandboxNode) || errors.Is(err, errOllamaNumCtx) || errors.Is(err, permbroker.ErrClassifierEndpoint) || errors.Is(err, permbroker.ErrLevelLowered) || errors.Is(err, permbroker.ErrBadLevel)
+	return errors.Is(err, errBrokerConfig) || errors.Is(err, errAllowCeiling) || errors.Is(err, errSandboxNode) || errors.Is(err, errOllamaNumCtx) || errors.Is(err, permbroker.ErrClassifierEndpoint) || errors.Is(err, permbroker.ErrDecisionEndpoint) || errors.Is(err, permbroker.ErrDecisionConfig) || errors.Is(err, permbroker.ErrLevelLowered) || errors.Is(err, permbroker.ErrBadLevel)
 }
 
 // BrokerHook reports that this bot should use the permission broker.
@@ -1551,6 +1574,11 @@ func (p *Policy) applyBroker(perm *cliPermDoc, trusted bool) error {
 			return err
 		}
 	}
+	if perm.DecisionModel != nil {
+		if err := p.applyDecisionModel(perm.DecisionModel, trusted); err != nil {
+			return err
+		}
+	}
 	if perm.AutoAllowReadonly != nil {
 		p.AutoAllowReadonly = *perm.AutoAllowReadonly
 	}
@@ -1594,6 +1622,135 @@ func (p *Policy) applyClassifier(doc *classifierDoc) error {
 	p.ClassifierEnabled = enabled
 	p.ClassifierEndpoint = endpoint
 	return nil
+}
+
+// applyDecisionModel merges one file's decision-model keys onto p.
+// A key that is present replaces that key. A managed file that sets
+// only model_may_allow does not clear a local endpoint. model_may_allow
+// is stored only from managed policy. The endpoint check uses the
+// merged values, so a non-loopback URL is still a startup error.
+func (p *Policy) applyDecisionModel(doc *decisionModelDoc, trusted bool) error {
+	if doc.Enabled != nil {
+		p.DecisionEnabled = *doc.Enabled
+	}
+	if doc.Endpoint != nil {
+		p.DecisionEndpoint = strings.TrimSpace(*doc.Endpoint)
+	}
+	if doc.Model != nil {
+		p.DecisionModel = strings.TrimSpace(*doc.Model)
+	}
+	if doc.Timeout.Set {
+		d, err := time.ParseDuration(strings.TrimSpace(doc.Timeout.Value))
+		if err != nil || d <= 0 {
+			return fmt.Errorf("cli.permission.decision_model.timeout must be a positive duration")
+		}
+		p.DecisionTimeout = d
+	}
+	if doc.MayAllow != nil {
+		if trusted {
+			p.DecisionMayAllow = *doc.MayAllow
+		} else if *doc.MayAllow {
+			p.Warnings = append(p.Warnings, "cli.permission.decision_model.model_may_allow is ignored; only managed policy can let the model allow")
+		}
+	}
+	if err := p.takeDecisionOptions(doc, trusted); err != nil {
+		return err
+	}
+	if p.DecisionEnabled && p.DecisionTimeout <= 0 {
+		p.DecisionTimeout = 4 * time.Second
+	}
+	if p.DecisionTimeoutCap > 0 && p.DecisionTimeout > p.DecisionTimeoutCap {
+		p.DecisionTimeout = p.DecisionTimeoutCap
+	}
+	return permbroker.CheckDecisionEndpoint(p.DecisionEndpoint, p.DecisionEnabled)
+}
+
+// takeDecisionOptions validates num_ctx, temperature, num_predict,
+// keep_alive, and timeout_cap. An invalid value is a startup error.
+// A valid local value is ignored. Only managed policy stores one.
+func (p *Policy) takeDecisionOptions(doc *decisionModelDoc, trusted bool) error {
+	if doc.NumCtx != nil {
+		n := *doc.NumCtx
+		if n < 1 || n > permbroker.DecisionMaxNumCtx {
+			return fmt.Errorf("%w: num_ctx must be from 1 to %d", permbroker.ErrDecisionConfig, permbroker.DecisionMaxNumCtx)
+		}
+		if trusted {
+			p.DecisionNumCtx = n
+			p.DecisionNumCtxSet = true
+		} else {
+			p.Warnings = append(p.Warnings, "cli.permission.decision_model.num_ctx is ignored; only managed policy can set it")
+		}
+	}
+	if doc.Temperature.Set {
+		t, err := strconv.ParseFloat(strings.TrimSpace(doc.Temperature.Value), 64)
+		if err != nil || t != 0 {
+			return fmt.Errorf("%w: temperature must be 0", permbroker.ErrDecisionConfig)
+		}
+		if trusted {
+			p.DecisionTemperature = 0
+			p.DecisionTemperatureSet = true
+		} else {
+			p.Warnings = append(p.Warnings, "cli.permission.decision_model.temperature is ignored; only managed policy can set it")
+		}
+	}
+	if doc.NumPredict != nil {
+		n := *doc.NumPredict
+		if n < 1 || n > permbroker.DecisionMaxPredict {
+			return fmt.Errorf("%w: num_predict must be from 1 to %d", permbroker.ErrDecisionConfig, permbroker.DecisionMaxPredict)
+		}
+		if trusted {
+			p.DecisionNumPredict = n
+			p.DecisionNumPredictSet = true
+		} else {
+			p.Warnings = append(p.Warnings, "cli.permission.decision_model.num_predict is ignored; only managed policy can set it")
+		}
+	}
+	if doc.KeepAlive.Set {
+		v, err := parseKeepAlive(doc.KeepAlive.Value)
+		if err != nil {
+			return fmt.Errorf("%w: keep_alive %s", permbroker.ErrDecisionConfig, err.Error())
+		}
+		if trusted {
+			p.DecisionKeepAlive = v
+			p.DecisionKeepAliveSet = true
+		} else {
+			p.Warnings = append(p.Warnings, "cli.permission.decision_model.keep_alive is ignored; only managed policy can set it")
+		}
+	}
+	if doc.TimeoutCap.Set {
+		d, err := time.ParseDuration(strings.TrimSpace(doc.TimeoutCap.Value))
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%w: timeout_cap must be a positive duration", permbroker.ErrDecisionConfig)
+		}
+		if trusted {
+			p.DecisionTimeoutCap = d
+		} else {
+			p.Warnings = append(p.Warnings, "cli.permission.decision_model.timeout_cap is ignored; only managed policy can set it")
+		}
+	}
+	return nil
+}
+
+// EffectiveDecisionOptions is the request shape for an installed decider.
+// Unset keys use the broker defaults. The result is already validated.
+func (p Policy) EffectiveDecisionOptions() (permbroker.DecisionOptions, error) {
+	o := permbroker.DefaultDecisionOptions()
+	if p.DecisionNumCtxSet {
+		o.NumCtx = p.DecisionNumCtx
+	}
+	if p.DecisionTemperatureSet {
+		o.Temperature = p.DecisionTemperature
+	}
+	if p.DecisionNumPredictSet {
+		o.NumPredict = p.DecisionNumPredict
+	}
+	if p.DecisionKeepAliveSet && p.DecisionKeepAlive != nil {
+		o.KeepAlive = p.DecisionKeepAlive
+	}
+	if err := o.Validate(); err != nil {
+		return permbroker.DecisionOptions{}, err
+	}
+	return o, nil
 }
 
 // EffectiveApprovalTTL is the once-token lifetime. Unset or out of range
@@ -1795,22 +1952,23 @@ type cliIsoDoc struct {
 }
 
 type cliPermDoc struct {
-	Mode               *string        `toml:"mode" json:"mode"`
-	Allow              *[]string      `toml:"allow" json:"allow"`
-	Deny               *[]string      `toml:"deny" json:"deny"`
-	Ask                *[]string      `toml:"ask" json:"ask"`
-	UIPrompts          *bool          `toml:"ui_prompts" json:"ui_prompts"`
-	PromptTimeout      flexText       `toml:"prompt_timeout" json:"prompt_timeout"`
-	MaxPromptTimeout   flexText       `toml:"max_prompt_timeout" json:"max_prompt_timeout"`
-	AllowSessionGrants *bool          `toml:"allow_session_grants" json:"allow_session_grants"`
-	ClaudeTransport    *string        `toml:"claude_transport" json:"claude_transport"`
-	Broker             *string        `toml:"broker" json:"broker"`
-	BrokerBots         *[]string      `toml:"broker_bots" json:"broker_bots"`
-	HookPath           *string        `toml:"hook_path" json:"hook_path"`
-	Risk               *[]riskDoc     `toml:"risk" json:"risk"`
-	ApprovalTTL        flexText       `toml:"approval_ttl" json:"approval_ttl"`
-	AutoAllowReadonly  *bool          `toml:"auto_allow_readonly" json:"auto_allow_readonly"`
-	Classifier         *classifierDoc `toml:"classifier" json:"classifier"`
+	Mode               *string           `toml:"mode" json:"mode"`
+	Allow              *[]string         `toml:"allow" json:"allow"`
+	Deny               *[]string         `toml:"deny" json:"deny"`
+	Ask                *[]string         `toml:"ask" json:"ask"`
+	UIPrompts          *bool             `toml:"ui_prompts" json:"ui_prompts"`
+	PromptTimeout      flexText          `toml:"prompt_timeout" json:"prompt_timeout"`
+	MaxPromptTimeout   flexText          `toml:"max_prompt_timeout" json:"max_prompt_timeout"`
+	AllowSessionGrants *bool             `toml:"allow_session_grants" json:"allow_session_grants"`
+	ClaudeTransport    *string           `toml:"claude_transport" json:"claude_transport"`
+	Broker             *string           `toml:"broker" json:"broker"`
+	BrokerBots         *[]string         `toml:"broker_bots" json:"broker_bots"`
+	HookPath           *string           `toml:"hook_path" json:"hook_path"`
+	Risk               *[]riskDoc        `toml:"risk" json:"risk"`
+	ApprovalTTL        flexText          `toml:"approval_ttl" json:"approval_ttl"`
+	AutoAllowReadonly  *bool             `toml:"auto_allow_readonly" json:"auto_allow_readonly"`
+	Classifier         *classifierDoc    `toml:"classifier" json:"classifier"`
+	DecisionModel      *decisionModelDoc `toml:"decision_model" json:"decision_model"`
 	// AllowThrough is dangerouslyAllowAllPermissionRequestsUpThrough.
 	// any keeps a non-map value reachable so load can reject it.
 	// A map[string]string would fail the whole file at decode time.
@@ -1822,6 +1980,19 @@ type classifierDoc struct {
 	Endpoint *string  `toml:"endpoint" json:"endpoint"`
 	Model    *string  `toml:"model" json:"model"`
 	Timeout  flexText `toml:"timeout" json:"timeout"`
+}
+
+type decisionModelDoc struct {
+	Enabled     *bool    `toml:"enabled" json:"enabled"`
+	Endpoint    *string  `toml:"endpoint" json:"endpoint"`
+	Model       *string  `toml:"model" json:"model"`
+	Timeout     flexText `toml:"timeout" json:"timeout"`
+	MayAllow    *bool    `toml:"model_may_allow" json:"model_may_allow"`
+	NumCtx      *int     `toml:"num_ctx" json:"num_ctx"`
+	Temperature flexText `toml:"temperature" json:"temperature"`
+	NumPredict  *int     `toml:"num_predict" json:"num_predict"`
+	KeepAlive   flexText `toml:"keep_alive" json:"keep_alive"`
+	TimeoutCap  flexText `toml:"timeout_cap" json:"timeout_cap"`
 }
 
 type riskDoc struct {

@@ -44,8 +44,46 @@ type AuditRow struct {
 	Classifier     string `json:"classifier"`
 	PeerUID        int    `json:"peer_uid,omitempty"`
 	PeerPID        int    `json:"peer_pid,omitempty"`
-	PrevHash       string `json:"prev_hash"`
-	Hash           string `json:"hash"`
+	// Parts is one guard result per split piece. ModelDecision is the
+	// raw model verdict, or the closed reason, when a call happened.
+	// PromptHash and LatencyMS are that same call. Empty values stay
+	// off the row so older rows keep their hash shape.
+	Parts         []AuditPart `json:"parts,omitempty"`
+	ModelDecision string      `json:"model_decision,omitempty"`
+	PromptHash    string      `json:"prompt_hash,omitempty"`
+	LatencyMS     *int64      `json:"latency_ms,omitempty"`
+	PrevHash      string      `json:"prev_hash"`
+	Hash          string      `json:"hash"`
+}
+
+// AuditPart is one piece of a split command and the guard that ran on it.
+type AuditPart struct {
+	Argv  []string `json:"argv,omitempty"`
+	Raw   string   `json:"raw,omitempty"`
+	Guard string   `json:"guard,omitempty"`
+}
+
+func copyAuditParts(parts []AuditPart) []AuditPart {
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make([]AuditPart, len(parts))
+	for i, p := range parts {
+		raw := ""
+		if p.Raw != "" {
+			raw = clip(Redact(p.Raw), 200)
+		}
+		out[i] = AuditPart{Argv: redactArgv(p.Argv), Raw: raw, Guard: p.Guard}
+	}
+	return out
+}
+
+func copyLatency(ms *int64) *int64 {
+	if ms == nil {
+		return nil
+	}
+	v := *ms
+	return &v
 }
 
 // Auditor receives a copy of each row after it is appended. The daemon

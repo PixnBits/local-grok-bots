@@ -218,8 +218,9 @@ imminent_timer_minutes = 2
 # The bot id must be a UUID listed in broker_bots. The setting does
 # nothing unless broker = "hook". A multi-line inline table is not valid
 # TOML 1.0. Use the subtable in the managed file. The check order is deny,
-# a one-time approval, an ask rule, then the ceiling. A failed audit write
-# is logged and is not auto-approved.
+# a one-time approval, an ask rule, then the decision model when it is
+# enabled, then the ceiling. A failed audit write is logged and is not
+# auto-approved. A model deny, ask, or failure does not fall through.
 # approval_ttl is how long a once-token stays usable, and the cap on a
 # task grant along with the 4h task cap. Default 15m. Bounds are 1m..24h.
 # Pending items do not expire.
@@ -229,7 +230,19 @@ imminent_timer_minutes = 2
 # is false. This file may set it. It is not the managed ceiling above.
 # It does not allow network, writes, gh, or git push. A classifier raise
 # or timeout does not allow. A failed audit write does not allow.
+# An enabled decision model does not fall through to this allow.
 # auto_allow_readonly = false
+# The decision model is a separate stage. It is off unless enabled.
+# The endpoint must be loopback http or https. model_may_allow is
+# honored only in the managed policy file. When it is false, a model
+# allow is an ask. A timeout or a bad reply asks and does not fall
+# through. See docs/permission-broker.md.
+# [cli.permission.decision_model]
+# enabled = false
+# endpoint = "http://127.0.0.1:11434/api/chat"
+# model = "..."
+# timeout = "4s"
+# model_may_allow = false
 # [[cli.permission.risk]]
 # tool = "run_shell"
 # argv = ["git", "status"]

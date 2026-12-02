@@ -159,6 +159,7 @@ func (a *App) prepareBrokerHook(bot store.Bot, ws, home, runID string) (string, 
 	a.setBrokerOn(bot.ID, true)
 	if a.broker != nil {
 		a.broker.SetBotContext(bot.ID, ws, a.effPol(bot.ID).EffectiveGitHubRepos(bot.GitHubAllow))
+		a.noteBotDescription(bot.ID, bot.Description)
 		a.broker.AddCriticalPaths(a.brokerCriticalPaths(bin, "", "")...)
 		a.broker.AddCriticalPaths(filepath.Dir(copyPath))
 	}
@@ -714,6 +715,7 @@ func (a *App) seedBrokerBots(bots []store.Bot) {
 	for _, b := range bots {
 		ws := a.botWorkspace(b.ID)
 		a.broker.SetBotContext(b.ID, ws, a.pol().EffectiveGitHubRepos(b.GitHubAllow))
+		a.noteBotDescription(b.ID, b.Description)
 		home := filepath.Join(filepath.Dir(a.ws), "cli", b.ID, "home")
 		a.broker.SetBotRuntime(b.ID, home, userHome, nil)
 		a.broker.SnapshotBot(b.ID)
@@ -731,6 +733,15 @@ func (a *App) seedBrokerBots(bots []store.Bot) {
 	if err := a.broker.MigrateLegacy(legacy); err != nil {
 		a.log("", "permbroker_migrate", map[string]any{"error": err.Error()})
 	}
+}
+
+// noteBotDescription stores a redacted copy for the decision model.
+// The model does not receive the environment or file contents.
+func (a *App) noteBotDescription(id, description string) {
+	if a == nil || a.broker == nil || id == "" {
+		return
+	}
+	a.broker.SetBotDescription(id, description)
 }
 
 func literalGitPush(command string) bool {
@@ -754,6 +765,7 @@ func (a *App) gateShell(ctx context.Context, bot store.Bot, command string) (boo
 	ws := a.botWorkspace(bot.ID)
 	repos := a.effPol(bot.ID).EffectiveGitHubRepos(bot.GitHubAllow)
 	a.broker.SetBotContext(bot.ID, ws, repos)
+	a.noteBotDescription(bot.ID, bot.Description)
 	userHome, _ := os.UserHomeDir()
 	a.broker.EnsureBotHomes(bot.ID, filepath.Join(filepath.Dir(a.ws), "cli", bot.ID, "home"), userHome)
 	a.broker.SnapshotBot(bot.ID)

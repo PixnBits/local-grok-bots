@@ -3,6 +3,7 @@ package daemon
 import (
 	"strings"
 
+	"github.com/PixnBits/local-grok-bots/internal/permbroker"
 	"github.com/PixnBits/local-grok-bots/internal/policy"
 )
 
@@ -39,6 +40,9 @@ func (a *App) setPol(p policy.Policy) {
 		a.broker.SetApprovalTTL(p.EffectiveApprovalTTL())
 		a.broker.SetAllowCeilings(p.Broker, p.AllowCeilings)
 		a.broker.SetAutoAllowReadonly(p.AutoAllowReadonly)
+		if err := a.installDecisionModel(p); err != nil {
+			a.log("", "decision_model", map[string]any{"error": err.Error()})
+		}
 		a.seedStartupCriticalPaths(p)
 	}
 	p.NoteShellSignalWarning()
@@ -49,6 +53,35 @@ func (a *App) setPol(p policy.Policy) {
 	if prev.JobsEnabled() && !cp.JobsEnabled() {
 		a.stopJobsFlagOff()
 	}
+}
+
+// installDecisionModel turns the decision stage on or off from p.
+// A bad endpoint clears the stage so a previous model cannot allow.
+// Startup still refuses that endpoint before this runs.
+func (a *App) installDecisionModel(p policy.Policy) error {
+	if a == nil || a.broker == nil {
+		return nil
+	}
+	if !p.DecisionEnabled {
+		a.broker.SetDecisionModel(nil, false)
+		return nil
+	}
+	dm, err := permbroker.NewDecisionModel(p.DecisionEndpoint, p.DecisionModel, p.DecisionTimeout)
+	if err != nil {
+		a.broker.SetDecisionModel(nil, false)
+		return err
+	}
+	opts, err := p.EffectiveDecisionOptions()
+	if err != nil {
+		a.broker.SetDecisionModel(nil, false)
+		return err
+	}
+	if err := dm.UseOptions(opts); err != nil {
+		a.broker.SetDecisionModel(nil, false)
+		return err
+	}
+	a.broker.SetDecisionModel(dm, p.DecisionMayAllow)
+	return nil
 }
 
 // editPol copies the snapshot, applies fn, and publishes the copy.

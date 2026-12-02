@@ -651,6 +651,7 @@ func (a *App) resumeApproved(ck checkpoint) {
 	ws := a.botWorkspace(ck.BotID)
 	repos := a.effPol(ck.BotID).EffectiveGitHubRepos(bot.GitHubAllow)
 	a.broker.SetBotContext(ck.BotID, ws, repos)
+	a.noteBotDescription(bot.ID, bot.Description)
 	cmd := shellCommandOf(ck.ToolArgs)
 	raw, err := json.Marshal(map[string]string{"command": cmd})
 	if err != nil {
