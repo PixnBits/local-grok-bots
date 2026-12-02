@@ -56,14 +56,24 @@ func wantReadonlyAsk(t *testing.T, e *Engine, ws, cmd string) {
 
 func TestGolden_ReadonlyAutoAllow(t *testing.T) {
 	e, ws := readonlyEngine(t, true)
+	mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
 	for _, cmd := range []string{
 		"cat /work/x",
 		"cd /work/repo && git status",
 		"grep -n foo internal/a.go",
 		"cat /work/x >/dev/null",
 		"find . -name x -print",
+		"cat /work/x | head",
+		"cat f | grep -n x | head -10",
+		`grep -n "a\|b" f | head -10`,
 	} {
 		t.Run(cmd, func(t *testing.T) {
+			if strings.Contains(cmd, `a\|b`) {
+				parsed := ParseCommand(cmd)
+				if len(parsed.Parts) != 2 {
+					t.Fatalf("quoted pipe split into %d parts: %+v", len(parsed.Parts), parsed.Parts)
+				}
+			}
 			wantReadonlyAllow(t, e, ws, cmd)
 		})
 	}
@@ -90,10 +100,27 @@ func TestGolden_ReadonlyStillAsks(t *testing.T) {
 		"git push",
 		"gh api",
 		"FOO=1 cat /work/x",
-		"cat /work/x | head",
+		"cat | head",
+		"cat /work/x | head -f",
+		"cat /work/x | head >/dev/null",
+		"cat /work/x | grep -R x",
+		"cat /work/x | sh",
+		"cat /work/x | tee out",
+		"grep x x > out",
+		"echo $(id)",
+		"echo a && rm -rf b",
+		"git status || git diff",
 		"cd /tmp && cat /work/x",
 		"cd /work && cd /work/repo && cat /work/x",
 		"cat /work/x; cat /work/x",
+		"echo \"hi",
+		"cat /work/x\ncat /work/x",
+		"cat <<EOF\nhi\nEOF",
+		"cat /work/x &",
+		"cat <(echo hi)",
+		"(cat /work/x)",
+		"{ cat /work/x; }",
+		"echo `id`",
 		"cat /work/.env",
 		"cat /work/ca.pem",
 		"cat /work/policy.toml",
