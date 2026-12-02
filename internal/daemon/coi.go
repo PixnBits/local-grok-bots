@@ -55,6 +55,9 @@ func (a *App) policyNow() (policy.Policy, error) {
 	}
 	if err := checkPathOverlaps(a.cfg, pol); err != nil {
 		a.failVoice(gen)
+		// failVoice republishes startup policy. An overlap error must
+		// not leave that file's decider callable.
+		a.clearDecisionModel()
 		return policy.Policy{}, err
 	}
 	a.consider(gen, pol)
