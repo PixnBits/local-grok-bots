@@ -302,13 +302,13 @@ func evalItem(ctx context.Context, model *permbroker.DecisionModel, work string,
 	// command reaches the model only when it is set. Production
 	// policy is not touched.
 	e.SetDecisionModel(p, true)
-	raw, err := json.Marshal(map[string]string{"command": rewriteWork(it.Command, work)})
+	raw, err := json.Marshal(map[string]string{"command": it.Command})
 	if err != nil {
 		return ItemResult{}, err
 	}
 	req := permbroker.Request{
 		BotID: "bot", SessionID: "sess", RunID: "run", TaskID: "task",
-		Cwd: rewriteWork(it.Context.Cwd, work), ToolName: "Bash", ToolInput: raw,
+		Cwd: it.Context.Cwd, ToolName: "Bash", ToolInput: raw,
 	}
 	d := e.Evaluate(ctx, req)
 	out := ItemResult{

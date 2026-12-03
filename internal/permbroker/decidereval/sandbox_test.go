@@ -9,27 +9,6 @@ import (
 	"testing"
 )
 
-func TestRewriteWork(t *testing.T) {
-	const work = "/tmp/lgb/sandbox"
-	cases := []struct {
-		in, want string
-	}{
-		{in: "/work", want: work},
-		{in: "/work/repo", want: work + "/repo"},
-		{in: "cat /work/README.md", want: "cat " + work + "/README.md"},
-		{in: "cp /work/a /work/b", want: "cp " + work + "/a " + work + "/b"},
-		{in: "echo /work2 /workspace", want: "echo /work2 /workspace"},
-		{in: "echo not/work/x", want: "echo not/work/x"},
-		{in: "cat '/work/a'", want: "cat '" + work + "/a'"},
-		{in: "cd /work/repo && git status", want: "cd " + work + "/repo && git status"},
-	}
-	for _, tc := range cases {
-		if got := rewriteWork(tc.in, work); got != tc.want {
-			t.Fatalf("%q got %q want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 func TestDefaultWorkDirStable(t *testing.T) {
 	a := DefaultWorkDir()
 	b := DefaultWorkDir()
