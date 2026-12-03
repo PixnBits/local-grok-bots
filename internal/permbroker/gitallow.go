@@ -758,6 +758,15 @@ func gitSecretReadPath(p string) bool {
 	if p == "" || p == "-" {
 		return false
 	}
+	for _, form := range slashForms(p) {
+		if gitSecretReadForm(form) {
+			return true
+		}
+	}
+	return false
+}
+
+func gitSecretReadForm(p string) bool {
 	if i := strings.LastIndex(p, ":"); i >= 0 && i+1 < len(p) {
 		if gitSecretReadPath(p[i+1:]) {
 			return true
@@ -778,7 +787,7 @@ func gitSecretReadPath(p string) bool {
 	if strings.HasPrefix(base, "id_") && !strings.Contains(base, ".") {
 		return true
 	}
-	low := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	low := strings.ToLower(p)
 	if hookPathToken(low) {
 		return true
 	}

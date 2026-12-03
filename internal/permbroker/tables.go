@@ -1,6 +1,9 @@
 package permbroker
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
 // TableVersion is the shipped risk table. Policy may raise a level.
 // It is stored on every audit row.
@@ -569,7 +572,31 @@ func protectedBase(base string) bool {
 }
 
 func protectedPath(tok string) bool {
-	t := strings.ReplaceAll(tok, `\`, "/")
+	for _, form := range slashForms(tok) {
+		if protectedPathForm(form) {
+			return true
+		}
+	}
+	return false
+}
+
+// slashForms returns the slash-normalized token and, when it differs,
+// the lexically cleaned form. A cleaned "." is not a second form.
+// Callers match either form so a spelling is never weaker, and a raw
+// hit such as ".git/config/../README" is not dropped by cleaning.
+func slashForms(tok string) []string {
+	raw := strings.ReplaceAll(tok, `\`, "/")
+	if raw == "" {
+		return nil
+	}
+	cleaned := path.Clean(raw)
+	if cleaned == raw || cleaned == "." {
+		return []string{raw}
+	}
+	return []string{raw, cleaned}
+}
+
+func protectedPathForm(t string) bool {
 	if protectedBase(pathBase(t)) {
 		return true
 	}
