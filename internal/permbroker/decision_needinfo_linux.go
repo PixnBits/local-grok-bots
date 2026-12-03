@@ -35,6 +35,10 @@ func readBeneath(root, rel string, limit int) ([]byte, error) {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return nil, err
 	}
+	// A hard link can be a secret file under another name. Refuse it.
+	if st.Nlink > 1 {
+		return nil, errors.New("hard link")
+	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return nil, errors.New("not a regular file")
 	}

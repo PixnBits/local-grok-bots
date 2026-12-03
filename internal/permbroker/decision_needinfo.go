@@ -11,7 +11,9 @@ import (
 
 // collectNeedInfo reads the paths a first-round need_info reply named.
 // A refused path returns no files and no audit entries. Content is not logged.
-func collectNeedInfo(ctx context.Context, req Request, in inspected, ws string, paths []string) ([]DecisionFile, []AuditFile, bool) {
+// fileMax and totalMax are the byte caps for this round. A non-positive cap
+// refuses before any read.
+func collectNeedInfo(ctx context.Context, req Request, in inspected, ws string, paths []string, fileMax, totalMax int) ([]DecisionFile, []AuditFile, bool) {
 	if ctx.Err() != nil || strings.TrimSpace(ws) == "" || len(paths) == 0 || len(paths) > needInfoPathsMax {
 		return nil, nil, false
 	}
@@ -34,10 +36,13 @@ func collectNeedInfo(ctx context.Context, req Request, in inspected, ws string, 
 			return nil, nil, false
 		}
 		rel, ok := needInfoRel(p, req.Cwd, ws)
-		if !ok {
+		if !ok || needInfoPathDenied(rel) {
 			return nil, nil, false
 		}
 		items = append(items, item{asked: p, rel: rel})
+	}
+	if fileMax < 1 || totalMax < 1 {
+		return nil, nil, false
 	}
 	contents := make([][]byte, 0, len(items))
 	total := 0
@@ -45,12 +50,12 @@ func collectNeedInfo(ctx context.Context, req Request, in inspected, ws string, 
 		if ctx.Err() != nil {
 			return nil, nil, false
 		}
-		b, err := readBeneath(ws, it.rel, needInfoFileMax+1)
-		if err != nil || len(b) > needInfoFileMax {
+		b, err := readBeneath(ws, it.rel, fileMax+1)
+		if err != nil || len(b) > fileMax {
 			return nil, nil, false
 		}
 		total += len(b)
-		if total > needInfoTotalMax {
+		if total > totalMax {
 			return nil, nil, false
 		}
 		contents = append(contents, b)
@@ -114,14 +119,16 @@ func needInfoRel(path, cwd, ws string) (string, bool) {
 
 // needInfoPathDenied is the secret denylist for need_info.
 // It matches the base name and every path component, case-insensitively,
-// and reuses the ceiling credential checks.
+// and reuses the ceiling credential checks. A .git directory, or a bare
+// repo whose name ends in .git, is refused. Callers pass both the asked
+// token and the cleaned workspace-relative path that would be opened.
 func needInfoPathDenied(p string) bool {
 	if secretAskPath(p) || ceilingTokenFile(p) {
 		return true
 	}
 	p = strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")
 	parts := strings.Split(p, "/")
-	for i, c := range parts {
+	for _, c := range parts {
 		if c == "" || c == "." {
 			continue
 		}
@@ -132,7 +139,7 @@ func needInfoPathDenied(p string) bool {
 		if low == ".ssh" {
 			return true
 		}
-		if low == ".git" && i+1 < len(parts) && strings.EqualFold(parts[i+1], "config") {
+		if low == ".git" || strings.HasSuffix(low, ".git") {
 			return true
 		}
 	}

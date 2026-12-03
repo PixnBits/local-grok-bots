@@ -1558,10 +1558,10 @@ func (e *Engine) Evaluate(ctx context.Context, req Request) Decision {
 	if e.decider != nil && strings.TrimSpace(req.ResumeID) == "" {
 		decider := e.decider
 		mayAllow := e.decisionMayAllow
-		ws := e.decisionWorkspace(req)
+		root := e.needInfoRoot(req)
 		input := e.decisionInputLocked(req, in)
 		unlock()
-		result := e.callModel(ctx, decider, req, in, input, ws)
+		result := e.callModelStage(ctx, decider, req, in, input, root)
 		e.mu.Lock()
 		locked = true
 		in = stampModelMeta(in, result)

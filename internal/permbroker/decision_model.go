@@ -60,6 +60,13 @@ const (
 	DecisionDefaultLoadTimeout = 30 * time.Second
 	// DecisionMaxLoadTimeout is the longest cold-start wait.
 	DecisionMaxLoadTimeout = 120 * time.Second
+	// HookDecisionBudget bounds the whole decision stage when the
+	// request origin is the hook socket: the first call, a need_info
+	// read, and the second call. It is shorter than evaluateTimeout so
+	// a timeout asks before the socket deadline. The native path does
+	// not use this budget. The hook path does not probe /api/ps and
+	// does not extend the call with load_timeout.
+	HookDecisionBudget = 1500 * time.Millisecond
 )
 
 const (
@@ -68,7 +75,28 @@ const (
 	needInfoTotalMax    = 64 << 10
 	needInfoPathsMax    = 4
 	needInfoPathMax     = 512
+	// needInfoReserveTokens is held back from num_ctx for the system
+	// prompt, the command JSON, and headroom. NeedInfoBudget counts
+	// two bytes for each token that remains.
+	needInfoReserveTokens = 1536
 )
+
+// NeedInfoBudget is how many need_info bytes fit in one context.
+// 1536 tokens stay reserved for the system prompt, the command JSON,
+// and headroom. The rest is counted at two bytes per token and clamped
+// to 0..64 KiB. The defaults (4096 context, 16 predict) give 5088.
+// Explain's default predict of 96 gives 4928. A context of 8192 with
+// the default predict gives 13280.
+func NeedInfoBudget(numCtx, numPredict int) int {
+	n := (numCtx - numPredict - needInfoReserveTokens) * 2
+	if n < 0 {
+		return 0
+	}
+	if n > needInfoTotalMax {
+		return needInfoTotalMax
+	}
+	return n
+}
 
 // decisionFilesPrompt is appended only on the second call, after a
 // need_info read. It does not contain file text.
@@ -166,7 +194,8 @@ type DecisionModel struct {
 	NumPredict  int
 	KeepAlive   any
 	// LoadTimeout is the cold-start deadline for one /api/chat call when
-	// /api/ps does not list the model. Zero means no extra wait.
+	// /api/ps does not list the model. Zero means no extra wait. The
+	// hook path does not use this wait.
 	LoadTimeout time.Duration
 	// Explain asks for an optional reason string. The string is not a verdict.
 	Explain bool
@@ -311,12 +340,13 @@ func (m *DecisionModel) Decide(ctx context.Context, in DecisionInput) DecisionRe
 	}
 	timeout := decisionCallTimeout(m.Timeout)
 	// A longer load wait matters only when the model is not already
-	// loaded. Probe errors keep the short timeout.
+	// loaded. Probe errors keep the short timeout. The hook path skips
+	// the probe so the stage deadline is the only wait.
 	load := m.LoadTimeout
 	if load > DecisionMaxLoadTimeout {
 		load = DecisionMaxLoadTimeout
 	}
-	if load > timeout && decisionChatEndpoint(m.Endpoint) && !m.modelLoaded(ctx, timeout) {
+	if !hookDecision(ctx) && load > timeout && decisionChatEndpoint(m.Endpoint) && !m.modelLoaded(ctx, timeout) {
 		timeout = load
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -588,6 +618,8 @@ func (m *DecisionModel) requestBody(in DecisionInput) ([]byte, string, error) {
 		Model:     m.Model,
 		Stream:    false,
 		Think:     false,
+		Truncate:  false,
+		Shift:     false,
 		KeepAlive: keep,
 		Format:    json.RawMessage(decisionSchema(m.Explain, len(in.Files) == 0)),
 		Options: decisionChatOptions{
@@ -614,6 +646,22 @@ func (m *DecisionModel) effectiveNumPredict() int {
 		return DecisionExplainNumPredict
 	}
 	return n
+}
+
+func (m *DecisionModel) effectiveNumCtx() int {
+	if m == nil || m.NumCtx <= 0 {
+		return DecisionDefaultNumCtx
+	}
+	return m.NumCtx
+}
+
+// NeedInfoBudget is the byte cap for this model's effective num_ctx and
+// num_predict, including the defaults those fields use on the wire.
+func (m *DecisionModel) NeedInfoBudget() int {
+	if m == nil {
+		return 0
+	}
+	return NeedInfoBudget(m.effectiveNumCtx(), m.effectiveNumPredict())
 }
 
 // decisionSchema is the Ollama grammar. The broker still parses the reply.
@@ -675,6 +723,8 @@ type decisionChatBody struct {
 	Model     string                `json:"model"`
 	Stream    bool                  `json:"stream"`
 	Think     bool                  `json:"think"`
+	Truncate  bool                  `json:"truncate"`
+	Shift     bool                  `json:"shift"`
 	KeepAlive any                   `json:"keep_alive"`
 	Format    json.RawMessage       `json:"format"`
 	Options   decisionChatOptions   `json:"options"`
@@ -1052,6 +1102,12 @@ func (e *Engine) modelAllowOK(in inspected, mayAllow, compound bool, parts []com
 	if in.Level == LevelCritical || in.GitRisk != "" || !in.Literal {
 		return false
 	}
+	// A protected or git-secret path stays an ask even when the static
+	// table treats the verb as a read. Spellings are matched by
+	// protectedPath and gitSecretReadPath.
+	if commandTouchesProtected(in) {
+		return false
+	}
 	if !compound {
 		return commandMayAllow(in)
 	}
@@ -1066,6 +1122,27 @@ func (e *Engine) modelAllowOK(in inspected, mayAllow, compound bool, parts []com
 		}
 	}
 	return saw
+}
+
+func commandTouchesProtected(in inspected) bool {
+	if argvTouchesProtected(in.Argv) {
+		return true
+	}
+	for _, p := range in.Parts {
+		if argvTouchesProtected(p.Argv) {
+			return true
+		}
+	}
+	return false
+}
+
+func argvTouchesProtected(argv []string) bool {
+	for _, a := range argv {
+		if protectedPath(a) || gitSecretReadPath(a) {
+			return true
+		}
+	}
+	return false
 }
 
 func stampModelMeta(in inspected, out DecisionResult) inspected {
@@ -1095,6 +1172,59 @@ func cleanModelReason(s string) string {
 	return clipText(flattenSpace(Redact(s)), DecisionExplainReasonMax)
 }
 
+type hookDecisionKey struct{}
+
+// decisionStageContext limits a hook-origin decision to HookDecisionBudget
+// and marks the context so Decide does not probe /api/ps. A native
+// request keeps ctx unchanged. The child deadline is what returns an
+// ask while the socket's parent context is still alive.
+func decisionStageContext(ctx context.Context, origin string) (context.Context, context.CancelFunc) {
+	if origin != OriginHook {
+		return ctx, func() {}
+	}
+	ctx = context.WithValue(ctx, hookDecisionKey{}, true)
+	return context.WithTimeout(ctx, HookDecisionBudget)
+}
+
+func hookDecision(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, ok := ctx.Value(hookDecisionKey{}).(bool)
+	return ok && v
+}
+
+// callModelStage runs the decision stage. On the hook path that stage
+// is the first call, any need_info read, and the second call.
+func (e *Engine) callModelStage(ctx context.Context, decider DecisionDecider, req Request, in inspected, input DecisionInput, ws string) DecisionResult {
+	stage, cancel := decisionStageContext(ctx, req.Origin)
+	defer cancel()
+	return e.callModel(stage, decider, req, in, input, ws)
+}
+
+// needInfoCaps is the per-file and total byte cap. A decider that
+// reports NeedInfoBudget uses that total, clamped to 64 KiB, and a
+// per-file cap of min(32 KiB, total). Any other decider keeps 32 KiB
+// per file and 64 KiB total.
+func needInfoCaps(d DecisionDecider) (fileMax, totalMax int) {
+	fileMax, totalMax = needInfoFileMax, needInfoTotalMax
+	b, ok := d.(interface{ NeedInfoBudget() int })
+	if !ok {
+		return fileMax, totalMax
+	}
+	totalMax = b.NeedInfoBudget()
+	if totalMax < 0 {
+		totalMax = 0
+	}
+	if totalMax > needInfoTotalMax {
+		totalMax = needInfoTotalMax
+	}
+	if fileMax > totalMax {
+		fileMax = totalMax
+	}
+	return fileMax, totalMax
+}
+
 // callModel runs one Decide, and at most one more after need_info.
 // A second need_info, a closed reply, or a refused read asks.
 // File bytes stay out of the audit row.
@@ -1103,7 +1233,8 @@ func (e *Engine) callModel(ctx context.Context, decider DecisionDecider, req Req
 	if result.Closed || result.Decision != "need_info" {
 		return result
 	}
-	files, audit, ok := collectNeedInfo(ctx, req, in, ws, result.Paths)
+	fileMax, totalMax := needInfoCaps(decider)
+	files, audit, ok := collectNeedInfo(ctx, req, in, ws, result.Paths, fileMax, totalMax)
 	if !ok {
 		return DecisionResult{
 			Closed: true, Reason: "need_info",
