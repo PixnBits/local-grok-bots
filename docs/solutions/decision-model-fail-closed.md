@@ -100,8 +100,11 @@ Leave `flagSet.ok` alone: `git log -10` must stay rejected.
 
 ## Request options
 
-`/api/chat` always sends `think` false, `stream` false, and `format` as
-a JSON schema. `verdict` is required. It is `allow`, `ask`, or `deny`,
+`/api/chat` always sends `think` false, `stream` false, `truncate`
+false, and `shift` false, plus `format` as a JSON schema. `truncate`
+and `shift` false make an over-long prompt an error. A non-2xx reply,
+including HTTP 400, is an ask. `verdict` is required. It is `allow`,
+`ask`, or `deny`,
 and on the first round also `need_info`. `reason_code` is optional and
 is `safe`, `unsafe`, `unsure`, or `injection`. `explain` off keeps the
 schema without a free-text `reason`: a `reason` field is then an
@@ -115,11 +118,20 @@ non-JSON is ask, never allow.
 
 `need_info` carries up to four path strings. Each path must be an
 argument of the command, must not be a secret name, and must stay
-inside the workspace. The read is at most 32 KiB per file and 64 KiB
-in total. The broker then calls the model once more, with the bytes
+inside the bot's registered workspace. A request workspace or working
+directory is not the read root. No registered workspace means no read.
+A `.git` component, a bare-repo name ending in `.git`, a hard link, and
+the other secret names are refused on the asked token and on the
+cleaned workspace path. The byte budget is `(num_ctx - num_predict -
+1536) * 2`, clamped to 0..64 KiB: 5088 at 4096/16, 4928 with explain
+(4096/96), and 13280 at 8192/16. Each file is at most the smaller of
+32 KiB and that budget. Over the budget, ask and do not send the read.
+A decider that does not report a budget keeps 32 KiB per file and 64
+KiB total. The broker then calls the model once more, with the bytes
 only in the user message as untrusted data. A second `need_info`, a
 refused path, or any error asks. The audit row records path, digest,
-and size. It does not record the content.
+and size. It does not record the content. Protected-path and git-secret
+checks match the spelled token and its cleaned form.
 
 `options` always sends `num_ctx` (default 4096, valid 1..8192),
 `temperature` 0, `seed` 7, and `num_predict` (default 16, valid 1..48;
@@ -138,10 +150,18 @@ up to `DecisionManagedMaxTimeout` (60s). `timeout_cap` is managed-only
 and can only lower the result. A value such as `1h` is clamped, not
 rejected. A cap above 2s does not raise a local timeout. A bad timeout
 string such as `soon` stays a soft load warning. A bad `timeout_cap`
-does not. `load_timeout` is managed-only (default 30s, at most 120s).
-It is the deadline for one `/api/chat` call when the model is not
-already loaded. A probe error keeps the normal timeout. A zero,
-negative, or unparseable `load_timeout` is `ErrDecisionConfig`.
+does not. `load_timeout` is managed-only. The 30s default is filled
+only when the managed file has a `decision_model` section, and a set
+value is at most 120s. A local-only config stays at 0, so there is no
+cold-load wait. It is the deadline for one `/api/chat` call on the
+native path when the model is not already loaded. A probe error keeps
+the normal timeout. A zero, negative, or unparseable `load_timeout` is
+`ErrDecisionConfig`. On the hook path the whole decision stage is
+bounded at 1.5s (`HookDecisionBudget`), with no `/api/ps` probe and no
+load wait. A timeout there asks before the socket's 2s deadline.
+That ask has a pending id. The socket still replies deny to the hook,
+with the pending reason. Timeouts above that budget apply only on the
+native path.
 
 A reply longer than 8 KiB is an ask. Read 8 KiB plus one byte. If the
 extra byte is present, close the result (`oversize`) and do not parse.
