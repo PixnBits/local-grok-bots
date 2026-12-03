@@ -214,8 +214,11 @@ type Policy struct {
 	// DecisionManagedMaxTimeout. The cap can only lower that result.
 	DecisionTimeoutCap time.Duration
 	// DecisionLoadTimeout is the cold-start wait for one Ollama chat
-	// call when the model is not loaded. Managed policy only. The
-	// decision_model section fills the default when this is still unset.
+	// call when the model is not loaded, on the native path. It is
+	// filled with the default only when managed policy has a
+	// decision_model section. A local-only config stays 0. A managed
+	// load_timeout still wins and is clamped to 120s. A local value is
+	// ignored.
 	DecisionLoadTimeout time.Duration
 	// ManagedBypass is true only when managed policy set an always-allow mode.
 	ManagedBypass bool
@@ -1674,7 +1677,9 @@ func (p *Policy) applyDecisionModel(doc *decisionModelDoc, trusted bool) error {
 		max = permbroker.DecisionManagedMaxTimeout
 	}
 	p.DecisionTimeout = clampDecisionTimeout(p.DecisionTimeout, p.DecisionTimeoutCap, max)
-	if p.DecisionLoadTimeout <= 0 {
+	// A local-only file gets no cold-load wait. The default is filled
+	// only when this call is the managed decision_model section.
+	if trusted && p.DecisionLoadTimeout <= 0 {
 		p.DecisionLoadTimeout = permbroker.DecisionDefaultLoadTimeout
 	}
 	return permbroker.CheckDecisionEndpoint(p.DecisionEndpoint, p.DecisionEnabled)
