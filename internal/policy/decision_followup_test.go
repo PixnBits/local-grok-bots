@@ -63,17 +63,24 @@ func TestDecisionTimeoutTiers(t *testing.T) {
 func TestDecisionLoadTimeout(t *testing.T) {
 	plain := writePolicyFile(t, "plain.toml", followupLocal)
 	p, err := Load(Options{Path: plain})
-	if err != nil || p.DecisionLoadTimeout != 30*time.Second || permbroker.DecisionDefaultLoadTimeout != 30*time.Second {
-		t.Fatalf("default err=%v load=%s", err, p.DecisionLoadTimeout)
+	// CISO r1 SOFT-4: a local-only config gets no cold-load wait.
+	if err != nil || p.DecisionLoadTimeout != 0 || permbroker.DecisionDefaultLoadTimeout != 30*time.Second {
+		t.Fatalf("local-only default err=%v load=%s", err, p.DecisionLoadTimeout)
 	}
 	// Local cannot set it.
 	local := writePolicyFile(t, "local.toml", followupLocal+"load_timeout = \"90s\"\n")
 	p, err = Load(Options{Path: local})
-	if err != nil || p.DecisionLoadTimeout != 30*time.Second {
+	if err != nil || p.DecisionLoadTimeout != 0 {
 		t.Fatalf("local err=%v load=%s", err, p.DecisionLoadTimeout)
 	}
 	if !strings.Contains(strings.Join(p.Warnings, "\n"), "load_timeout") {
 		t.Fatalf("no local warning %v", p.Warnings)
+	}
+	// A managed decision_model section without load_timeout gets the default.
+	mSec := writePolicyFile(t, "msec.toml", "[cli.permission.decision_model]\ntimeout = \"5s\"\n")
+	p, err = Load(Options{Path: plain, ManagedPath: mSec})
+	if err != nil || p.DecisionLoadTimeout != 30*time.Second {
+		t.Fatalf("managed section default err=%v load=%s", err, p.DecisionLoadTimeout)
 	}
 	m := writePolicyFile(t, "m.toml", "[cli.permission.decision_model]\nload_timeout = \"90s\"\n")
 	p, err = Load(Options{Path: plain, ManagedPath: m})
