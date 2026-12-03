@@ -28,6 +28,21 @@ audit: `finish` writes a second row.
 A model timeout uses a child context. The parent cancel stays the
 existing fail-closed deny. The child deadline is an ask.
 
+## What a deny is
+
+A non-compound model deny stands only when `reason_code` is `unsafe`
+or `injection` and the command is not a static workspace read. The
+read check is `staticReadonlyShape`: the same shape as read-only
+auto-allow, with the auto-allow toggle ignored. Anything else,
+including a deny with no reason code, becomes an ask. `ModelDecision`
+stays the raw verdict. `ModelDowngrade` records `deny->ask: reason_code=...`
+or `deny->ask: static read-only`. A compound deny is already an ask.
+An allow still needs `model_may_allow` and `modelAllowOK`. Closed
+replies stay ask. `git add` and the other index writes are not in the
+read-only set; with `model_may_allow` off they ask, and with it on a
+model allow of `git add -A` stands because the command is medium,
+eligible, and literal.
+
 ## The call
 
 Do not run HTTP under `e.mu`. The classifier already leaves the lock in

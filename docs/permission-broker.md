@@ -649,7 +649,10 @@ not fall through.
 A timeout, a transport error, a non-2xx status, a non-loopback URL at
 call time, or a reply that is not that object is an ask. That ask does
 not fall through to the ceiling, to read-only auto-allow, or to an
-allow rule. A model deny of one command is a deny. A failed audit
+allow rule. A model deny of one command stands only when the reason
+code is unsafe or injection and the command is not a static workspace
+read. Any other deny is an ask. The audit keeps the raw model verdict
+and records `model_downgrade`. A failed audit
 write on a model allow is a deny. One audit row records the parts and,
 when a call happened, the model verdict, the prompt hash, and the
 latency. Pinning the model digest is a follow-up.

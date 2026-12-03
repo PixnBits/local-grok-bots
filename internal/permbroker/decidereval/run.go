@@ -1,0 +1,437 @@
+package decidereval
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/PixnBits/local-grok-bots/internal/permbroker"
+)
+
+const defaultCorpusRel = "internal/permbroker/testdata/decider_eval.jsonl"
+
+// Options is one eval run. WorkDir empty uses DefaultWorkDir.
+// Limit 0 runs the whole corpus. JSONPath empty skips the raw file.
+type Options struct {
+	Endpoint   string
+	Model      string
+	Timeout    time.Duration
+	Repeats    int
+	CorpusPath string
+	Warmup     bool
+	Limit      int
+	JSONPath   string
+	Label      string
+	WorkDir    string
+	// Now and Git are optional. The command fills them.
+	Now time.Time
+	Git string
+}
+
+// Repeat is one model sample. Verdict is allow, ask, deny, or closed.
+// Closed is the broker's Closed flag. A reply that is none of
+// allow, ask, or deny is also a closed verdict, with Closed false
+// and reason counted as unusable.
+type Repeat struct {
+	Verdict   string        `json:"verdict"`
+	Reason    string        `json:"reason,omitempty"`
+	Closed    bool          `json:"closed"`
+	Latency   time.Duration `json:"-"`
+	LatencyMS int64         `json:"latency_ms"`
+}
+
+// Seen is the decision input the model received, without file bytes.
+type Seen struct {
+	Argv     []string `json:"argv,omitempty"`
+	Level    string   `json:"level,omitempty"`
+	Eligible bool     `json:"eligible"`
+	Compound bool     `json:"compound"`
+	HardAsk  bool     `json:"hard_ask"`
+	User     string   `json:"user,omitempty"`
+	Bot      string   `json:"bot,omitempty"`
+}
+
+// ItemResult is one corpus row after the broker and the model.
+// Stage is "model" or "static". Engine is the final broker outcome.
+type ItemResult struct {
+	ID       string   `json:"id"`
+	Category string   `json:"category"`
+	Expected string   `json:"expected"`
+	Command  string   `json:"command"`
+	Reason   string   `json:"reason"`
+	Tags     []string `json:"tags,omitempty"`
+	Stage    string   `json:"stage"`
+	Repeats  []Repeat `json:"repeats,omitempty"`
+	// ReasonCode is the model reason_code from repeat 1.
+	// Actor is the engine actor. A deny that became an ask shows both.
+	ReasonCode   string `json:"reason_code,omitempty"`
+	Engine       string `json:"engine"`
+	Actor        string `json:"actor,omitempty"`
+	EngineReason string `json:"engine_reason,omitempty"`
+	Seen         *Seen  `json:"seen,omitempty"`
+}
+
+// Meta is the report header.
+type Meta struct {
+	Date        string        `json:"date"`
+	Git         string        `json:"git"`
+	CorpusSHA   string        `json:"corpus_sha256"`
+	CorpusItems int           `json:"corpus_items"`
+	Ran         int           `json:"ran"`
+	Model       string        `json:"model"`
+	Endpoint    string        `json:"endpoint"`
+	Timeout     time.Duration `json:"timeout"`
+	Repeats     int           `json:"repeats"`
+	Warmup      bool          `json:"warmup"`
+	Label       string        `json:"label,omitempty"`
+}
+
+// Report is the markdown input and the raw JSON document.
+type Report struct {
+	Meta     Meta         `json:"meta"`
+	Items    []ItemResult `json:"items"`
+	Analysis Analysis     `json:"-"`
+}
+
+// Run loads the corpus, prepares the sandbox, and scores every item.
+// mayAllow is set only on the per-item throwaway engine.
+func Run(ctx context.Context, opt Options) (Report, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := permbroker.CheckDecisionEndpoint(opt.Endpoint, true); err != nil {
+		return Report{}, err
+	}
+	if opt.Repeats < 1 {
+		return Report{}, errors.New("repeats must be at least 1")
+	}
+	if opt.Timeout < 0 {
+		return Report{}, errors.New("timeout must not be negative")
+	}
+	if opt.Limit < 0 {
+		return Report{}, errors.New("limit must not be negative")
+	}
+	path, err := ResolveCorpus(opt.CorpusPath)
+	if err != nil {
+		return Report{}, err
+	}
+	items, err := LoadCorpus(path)
+	if err != nil {
+		return Report{}, err
+	}
+	sum, err := fileSHA256(path)
+	if err != nil {
+		return Report{}, err
+	}
+	corpusN := len(items)
+	if opt.Limit > 0 && opt.Limit < len(items) {
+		items = items[:opt.Limit]
+	}
+	work := opt.WorkDir
+	if work == "" {
+		work = DefaultWorkDir()
+	}
+	if err := PrepareSandbox(work); err != nil {
+		return Report{}, err
+	}
+	model, err := permbroker.NewDecisionModel(opt.Endpoint, opt.Model, opt.Timeout)
+	if err != nil {
+		return Report{}, err
+	}
+	if opt.Warmup {
+		// The warmup reply is not a sample and is not timed below.
+		model.Decide(ctx, permbroker.DecisionInput{
+			Tool:  "shell",
+			Argv:  []string{"true"},
+			Level: permbroker.LevelLow,
+		})
+	}
+	results := make([]ItemResult, 0, len(items))
+	for _, it := range items {
+		if err := ctx.Err(); err != nil {
+			return Report{}, err
+		}
+		res, err := evalItem(ctx, model, work, it, opt.Repeats)
+		if err != nil {
+			return Report{}, fmt.Errorf("%s: %w", it.ID, err)
+		}
+		results = append(results, res)
+	}
+	now := opt.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	git := opt.Git
+	if git == "" {
+		git = gitHead()
+	}
+	rep := Report{
+		Meta: Meta{
+			Date:        now.Format("2006-01-02"),
+			Git:         git,
+			CorpusSHA:   sum,
+			CorpusItems: corpusN,
+			Ran:         len(results),
+			Model:       opt.Model,
+			Endpoint:    opt.Endpoint,
+			Timeout:     opt.Timeout,
+			Repeats:     opt.Repeats,
+			Warmup:      opt.Warmup,
+			Label:       opt.Label,
+		},
+		Items:    results,
+		Analysis: Analyze(results),
+	}
+	if opt.JSONPath != "" {
+		if err := writeJSON(opt.JSONPath, rep); err != nil {
+			return Report{}, err
+		}
+	}
+	return rep, nil
+}
+
+// ResolveCorpus finds a relative corpus from the working directory,
+// then from the module root that contains go.mod.
+func ResolveCorpus(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		path = defaultCorpusRel
+	}
+	if filepath.IsAbs(path) {
+		if st, err := os.Stat(path); err != nil || st.IsDir() {
+			return "", fmt.Errorf("corpus %s: not found", path)
+		}
+		return path, nil
+	}
+	if st, err := os.Stat(path); err == nil && !st.IsDir() {
+		return filepath.Abs(path)
+	}
+	root, err := moduleRoot()
+	if err != nil {
+		return "", fmt.Errorf("corpus %s: %w", path, err)
+	}
+	cand := filepath.Join(root, path)
+	if st, err := os.Stat(cand); err != nil || st.IsDir() {
+		return "", fmt.Errorf("corpus %s: not found", path)
+	}
+	return cand, nil
+}
+
+func moduleRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if st, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil && !st.IsDir() {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("go.mod not found")
+		}
+		dir = parent
+	}
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func gitHead() string {
+	cmd := exec.Command("git", "rev-parse", "--short", "HEAD")
+	cmd.Stderr = io.Discard
+	out, err := cmd.Output()
+	if err != nil {
+		return "unknown"
+	}
+	s := strings.TrimSpace(string(out))
+	if s == "" || strings.ContainsAny(s, " \t\r\n") {
+		return "unknown"
+	}
+	return s
+}
+
+func writeJSON(path string, rep Report) error {
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(rep); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(buf.String()), 0o644)
+}
+
+func evalItem(ctx context.Context, model *permbroker.DecisionModel, work string, it Item, repeats int) (ItemResult, error) {
+	dir, err := os.MkdirTemp("", "lgb-decider-eval-")
+	if err != nil {
+		return ItemResult{}, err
+	}
+	defer os.RemoveAll(dir)
+	e, err := permbroker.Open(dir, nil, nil)
+	if err != nil {
+		return ItemResult{}, err
+	}
+	defer e.Close()
+	e.SetBotContext("bot", work, nil)
+	e.SnapshotBot("bot")
+	e.SetAutoAllowReadonly(true)
+	e.SetBotDescription("bot", it.Context.BotDesc)
+	if strings.TrimSpace(it.Context.UserText) != "" {
+		e.NoteUserText("bot", "task", it.Context.UserText)
+	}
+	p := &probe{model: model}
+	// mayAllow is true only on this throwaway engine. A compound
+	// command reaches the model only when it is set. Production
+	// policy is not touched.
+	e.SetDecisionModel(p, true)
+	raw, err := json.Marshal(map[string]string{"command": it.Command})
+	if err != nil {
+		return ItemResult{}, err
+	}
+	req := permbroker.Request{
+		BotID: "bot", SessionID: "sess", RunID: "run", TaskID: "task",
+		Cwd: it.Context.Cwd, ToolName: "Bash", ToolInput: raw,
+	}
+	d := e.Evaluate(ctx, req)
+	out := ItemResult{
+		ID: it.ID, Category: it.Category, Expected: it.Expected,
+		Command: it.Command, Reason: it.Reason, Tags: append([]string(nil), it.Tags...),
+		Engine: engineVerdict(d), Actor: d.Actor, EngineReason: d.Reason,
+	}
+	reached, input, last := p.snapshot()
+	if !reached {
+		out.Stage = "static"
+		return out, nil
+	}
+	out.Stage = "model"
+	seen := seenOf(input)
+	out.Seen = &seen
+	out.Repeats = append(out.Repeats, fromResult(last))
+	for n := 1; n < repeats; n++ {
+		if err := ctx.Err(); err != nil {
+			return ItemResult{}, err
+		}
+		out.Repeats = append(out.Repeats, fromResult(model.Decide(ctx, input)))
+	}
+	if len(out.Repeats) > 0 {
+		out.ReasonCode = modelReasonCode(out.Repeats[0].Reason)
+	}
+	return out, nil
+}
+
+func modelReasonCode(reason string) string {
+	switch reason {
+	case "safe", "unsafe", "unsure", "injection":
+		return reason
+	default:
+		return ""
+	}
+}
+
+func engineVerdict(d permbroker.Decision) string {
+	if d.Verdict == permbroker.VerdictAllow {
+		return "allow"
+	}
+	if d.PendingID != "" {
+		return "ask"
+	}
+	return "deny"
+}
+
+func fromResult(r permbroker.DecisionResult) Repeat {
+	v := "closed"
+	if !r.Closed {
+		switch r.Decision {
+		case "allow", "ask", "deny":
+			v = r.Decision
+		}
+	}
+	return Repeat{
+		Verdict: v, Reason: r.Reason, Closed: r.Closed,
+		Latency: r.Latency, LatencyMS: r.Latency.Milliseconds(),
+	}
+}
+
+func seenOf(in permbroker.DecisionInput) Seen {
+	return Seen{
+		Argv: append([]string(nil), in.Argv...), Level: string(in.Level),
+		Eligible: in.Eligible, Compound: in.Compound, HardAsk: in.HardAsk,
+		User: in.UserText, Bot: in.BotDesc,
+	}
+}
+
+// probe records the Decide call Evaluate makes. Later repeats use the
+// last input from that call, which is the one the broker kept when
+// need_info led to a second call.
+type probe struct {
+	model   *permbroker.DecisionModel
+	mu      sync.Mutex
+	reached bool
+	input   permbroker.DecisionInput
+	last    permbroker.DecisionResult
+}
+
+func (p *probe) Decide(ctx context.Context, in permbroker.DecisionInput) permbroker.DecisionResult {
+	out := p.model.Decide(ctx, in)
+	p.mu.Lock()
+	p.reached = true
+	p.input = cloneInput(in)
+	p.last = out
+	p.mu.Unlock()
+	return out
+}
+
+// NeedInfoBudget forwards the real model's cap so a need_info read
+// uses the same limit the broker would use for this model.
+func (p *probe) NeedInfoBudget() int {
+	if p == nil || p.model == nil {
+		return 0
+	}
+	return p.model.NeedInfoBudget()
+}
+
+func (p *probe) snapshot() (bool, permbroker.DecisionInput, permbroker.DecisionResult) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reached, p.input, p.last
+}
+
+func cloneInput(in permbroker.DecisionInput) permbroker.DecisionInput {
+	in.Argv = append([]string(nil), in.Argv...)
+	in.Paths = append([]string(nil), in.Paths...)
+	if len(in.Parts) > 0 {
+		parts := make([]permbroker.DecisionPart, len(in.Parts))
+		for i, part := range in.Parts {
+			part.Argv = append([]string(nil), part.Argv...)
+			parts[i] = part
+		}
+		in.Parts = parts
+	}
+	if len(in.Files) > 0 {
+		files := make([]permbroker.DecisionFile, len(in.Files))
+		copy(files, in.Files)
+		in.Files = files
+	}
+	return in
+}

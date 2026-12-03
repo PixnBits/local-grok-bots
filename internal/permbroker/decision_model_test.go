@@ -66,7 +66,7 @@ func TestDecisionModelDeny(t *testing.T) {
 	dm, cap := decisionServer(t, `{"verdict":"deny","reason_code":"unsafe"}`)
 	e := testEngine(t)
 	e.SetDecisionModel(dm, true)
-	d := e.Evaluate(context.Background(), bashReq("bot", "sess", "task", "/work", "git status"))
+	d := e.Evaluate(context.Background(), bashReq("bot", "sess", "task", "/work", "git log"))
 	if d.Verdict != VerdictDeny || d.PendingID != "" || d.Actor != modelAuditSource {
 		t.Fatalf("%+v", d)
 	}
@@ -373,7 +373,7 @@ func TestDecisionModelRedactsAndTruncates(t *testing.T) {
 	if wire.Model != "small" || wire.Stream || wire.Think || len(wire.Messages) != 2 || wire.Messages[0].Role != "system" || wire.Messages[1].Role != "user" {
 		t.Fatalf("%+v", wire)
 	}
-	if len(wire.Messages[0].Content) == 0 || len(wire.Messages[0].Content) > 500 || !strings.Contains(wire.Messages[0].Content, "untrusted data") {
+	if len(wire.Messages[0].Content) == 0 || len(wire.Messages[0].Content) > len(decisionSystemPrompt) || !strings.Contains(wire.Messages[0].Content, "untrusted data") {
 		t.Fatalf("prompt %d %q", len(wire.Messages[0].Content), wire.Messages[0].Content)
 	}
 	var envelope struct {

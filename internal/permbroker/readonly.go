@@ -9,7 +9,16 @@ const autoReadonlyActor = "auto_readonly"
 // escalate-only: a timeout, a garbled body, or a raise asks.
 // A command outside the set asks. The ceiling is a different knob.
 func (e *Engine) autoReadonlyMatch(req Request, in inspected) bool {
-	if e == nil || !e.autoReadonly || !autoAllowOK(in) {
+	if e == nil || !e.autoReadonly {
+		return false
+	}
+	return e.staticReadonlyShape(req, in)
+}
+
+// staticReadonlyShape is autoReadonlyMatch without the auto-allow-readonly
+// toggle. A model deny uses it so the outcome does not depend on that switch.
+func (e *Engine) staticReadonlyShape(req Request, in inspected) bool {
+	if e == nil || !autoAllowOK(in) {
 		return false
 	}
 	if in.Level == LevelCritical || in.GitRisk != "" || in.GitReason != "" {
