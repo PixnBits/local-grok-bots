@@ -98,6 +98,8 @@ func (a *App) installDecisionModel(p policy.Policy) error {
 		a.broker.SetDecisionModel(nil, false)
 		return err
 	}
+	dm.LoadTimeout = p.DecisionLoadTimeout
+	dm.Explain = p.DecisionExplain
 	a.broker.SetDecisionModel(dm, p.DecisionMayAllow)
 	return nil
 }

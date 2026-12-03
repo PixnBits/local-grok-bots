@@ -144,9 +144,10 @@ func (e *Engine) decideCompound(ctx context.Context, req Request, in inspected, 
 	}
 	decider := e.decider
 	mayAllow := e.decisionMayAllow
+	root := e.needInfoRoot(req)
 	input := e.decisionInputParts(req, in, wire)
 	unlock()
-	result := decider.Decide(ctx, input)
+	result := e.callModelStage(ctx, decider, req, in, input, root)
 	e.mu.Lock()
 	*locked = true
 	in = stampModelMeta(in, result)
@@ -167,6 +168,20 @@ func (e *Engine) decisionWorkspace(req Request) string {
 		ws = strings.TrimSpace(req.Cwd)
 	}
 	return ws
+}
+
+// needInfoRoot is the only directory a need_info read may open.
+// It is the registered bot workspace. A request workspace or working
+// directory is not a read root. An empty result means no read.
+func (e *Engine) needInfoRoot(req Request) string {
+	if e == nil || e.bots == nil || req.BotID == "" {
+		return ""
+	}
+	b, ok := e.bots[req.BotID]
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(b.Workspace)
 }
 
 func (e *Engine) readonlyCompoundAudit(req Request, in inspected) []AuditPart {

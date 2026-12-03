@@ -103,8 +103,13 @@ func gitSensitivePath(tok string) bool {
 }
 
 func hookPathToken(tok string) bool {
-	t := strings.ToLower(strings.ReplaceAll(tok, `\`, "/"))
-	return strings.Contains(t, ".git/hooks/") || strings.HasSuffix(t, ".git/hooks")
+	for _, form := range slashForms(tok) {
+		t := strings.ToLower(form)
+		if strings.Contains(t, ".git/hooks/") || strings.HasSuffix(t, ".git/hooks") {
+			return true
+		}
+	}
+	return false
 }
 
 // clientDirPath is a directory a client may treat as config. It is wider

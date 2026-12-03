@@ -242,6 +242,8 @@ imminent_timer_minutes = 2
 # endpoint = "http://127.0.0.1:11434/api/chat"
 # model = "..."
 # timeout = "2s"
+# explain = false
+# load_timeout = "30s"
 # model_may_allow = false
 # [[cli.permission.risk]]
 # tool = "run_shell"

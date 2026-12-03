@@ -866,7 +866,7 @@ func assertChatDefaults(t *testing.T, body []byte, keep string) {
 	}
 	verdict, _ := format.Properties["verdict"].(map[string]any)
 	code, _ := format.Properties["reason_code"].(map[string]any)
-	if !jsonEnum(verdict["enum"], "allow", "ask", "deny") || !jsonEnum(code["enum"], "safe", "unsafe", "unsure", "injection") {
+	if !jsonEnum(verdict["enum"], "allow", "ask", "deny", "need_info") || !jsonEnum(code["enum"], "safe", "unsafe", "unsure", "injection") {
 		t.Fatalf("enums verdict %#v code %#v", verdict, code)
 	}
 	var envelope struct {

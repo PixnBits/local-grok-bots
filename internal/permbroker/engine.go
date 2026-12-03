@@ -1558,9 +1558,10 @@ func (e *Engine) Evaluate(ctx context.Context, req Request) Decision {
 	if e.decider != nil && strings.TrimSpace(req.ResumeID) == "" {
 		decider := e.decider
 		mayAllow := e.decisionMayAllow
+		root := e.needInfoRoot(req)
 		input := e.decisionInputLocked(req, in)
 		unlock()
-		result := decider.Decide(ctx, input)
+		result := e.callModelStage(ctx, decider, req, in, input, root)
 		e.mu.Lock()
 		locked = true
 		in = stampModelMeta(in, result)
@@ -2430,10 +2431,14 @@ type inspected struct {
 	DecisionActor string
 	// AuditParts, ModelDecision, PromptHash, and LatencyMS are copied
 	// onto the one audit row for this command.
+	// ModelReason is the untrusted explain string. FilesRead is the
+	// need_info audit, never the file text.
 	AuditParts    []AuditPart
 	ModelDecision string
 	PromptHash    string
 	LatencyMS     *int64
+	ModelReason   string
+	FilesRead     []AuditFile
 }
 
 func commandUsesGit(p Parse) bool {
@@ -2600,7 +2605,7 @@ func (e *Engine) auditDecision(req Request, in inspected, verdict, reason, pendi
 		TableVersion:   TableVersion,
 		RulesetVersion: e.rules.Version, Classifier: note, PeerUID: req.PeerUID, PeerPID: req.PeerPID,
 		Parts: copyAuditParts(in.AuditParts), ModelDecision: in.ModelDecision, PromptHash: in.PromptHash,
-		LatencyMS: copyLatency(in.LatencyMS),
+		LatencyMS: copyLatency(in.LatencyMS), ModelReason: in.ModelReason, FilesRead: copyAuditFiles(in.FilesRead),
 	}
 	row, err := e.audit.append(row)
 	if err != nil {

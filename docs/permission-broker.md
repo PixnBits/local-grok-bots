@@ -529,16 +529,31 @@ allow, deny, or ask. The jail is still the boundary.
 enabled = false
 endpoint = "http://127.0.0.1:11434/api/chat"
 model = "..."
-# timeout = "2s"          # default when enabled and unset; hard max
+# timeout = "2s"          # local max and the enabled-and-unset default
+# explain = false         # optional untrusted reason; managed wins when set
+# load_timeout = "30s"    # managed only; cold-start wait, at most 120s
 # model_may_allow = false # managed policy only
 ```
 
 The endpoint, when set, must be loopback `http` or `https`, the same
 rule as the classifier. A non-loopback URL is a config error. An
 enabled model with an empty endpoint is the same error. The daemon
-calls it only when `enabled` is true. The default timeout is 2
-seconds, and that is also the hard max. A longer timeout is clamped.
-A redirect is not followed.
+calls it only when `enabled` is true. A local timeout is at most 2
+seconds, and 2 seconds is the default when the key is unset. Managed
+policy may set `timeout` up to 60 seconds. A longer value is clamped.
+`timeout_cap`, from managed policy, can only lower that result. It
+does not raise a local timeout past 2 seconds. A redirect is not
+followed. Managed `load_timeout` (default 30 seconds when the managed
+file has a `decision_model` section, at most 120) is the deadline for
+one chat call when that Ollama model is not already loaded. It applies
+on the native path. A local-only config gets no cold-load wait. A
+local `load_timeout` is ignored. A bad value refuses startup. On the
+hook path the whole decision stage is bounded at 1.5 seconds
+(`HookDecisionBudget`), with no `/api/ps` probe and no load wait. A
+timeout there asks before the socket's 2 second deadline. That ask
+carries a pending id. The socket still tells the hook deny, with the
+pending reason, because the hook cannot wait. Timeouts above that
+budget apply only on the native path.
 
 The call sees the tool name, redacted argv (at most 32 items, each cut
 at 200 characters), path arguments named `file_path`, `path`, or
@@ -547,32 +562,58 @@ and bot description (each cut at 200). It does not see the environment,
 the raw command, or file contents. An `/api/chat` URL is an Ollama chat
 call. The user message is one JSON object, `{"call":{...}}`, and the
 system prompt says every value in it is untrusted data. The body sets
-`stream` false, `think` false, and `format` to a JSON schema whose
-required `verdict` is `allow`, `ask`, or `deny`. Optional `reason_code`
-is `safe`, `unsafe`, `unsure`, or `injection`. `additionalProperties`
-is false. `options` sends `num_ctx` (default 4096, at most 8192),
-`temperature` 0, `seed` 7, and `num_predict` (default 16, at most 48).
-`keep_alive` defaults to `30m`. `-1`, an integer number of seconds, or
-a Go duration is accepted. Any other loopback path receives the context
-JSON at the top level and may include `model` when one is set. The
-reply is one JSON object, `{"verdict":"allow"|"ask"|"deny"}`, with an
-optional `reason_code`, and nothing after it, at most 8 KiB. The broker
-reads one byte past that cap. A longer body is an ask and is not parsed.
-The grammar is not trusted. A bad, truncated, oversized, or unknown
-reply is an ask. The audit stores the verdict and the reason
-code. An Ollama chat reply is accepted when `message.content` is that
-same object.
+`stream` false, `think` false, `truncate` false, and `shift` false.
+`truncate` and `shift` false make an over-long prompt an error. A
+non-2xx reply, including HTTP 400, is an ask. `format` is a JSON schema
+whose required `verdict` is `allow`, `ask`, or `deny`. The first round may
+also say `need_info`, with up to four path strings. A later round
+cannot. Optional `reason_code` is `safe`, `unsafe`, `unsure`, or
+`injection`. When `explain` is on, the schema adds an optional
+`reason` string. That text is untrusted and is stored only on the
+audit row. `additionalProperties` is false. `options` sends `num_ctx`
+(default 4096, at most 8192), `temperature` 0, `seed` 7, and
+`num_predict` (default 16, at most 48; when explain is on and the key
+is unset, the default is 96 and the cap is 128). `keep_alive` defaults
+to `30m`. `-1`, an integer number of seconds, or a Go duration is
+accepted. Any other loopback path receives the context JSON at the top
+level and may include `model` when one is set. The reply is one JSON
+object, with an optional `reason_code`, and nothing after it, at most
+8 KiB. The broker reads one byte past that cap. A longer body is an
+ask and is not parsed. The grammar is not trusted. A bad, truncated,
+oversized, or unknown reply is an ask. The audit stores the verdict
+and the reason code. An Ollama chat reply is accepted when
+`message.content` is that same object.
+
+`need_info` is only the first reply. Each path must be one argument of
+the command, must not be a secret name, and must stay inside the bot's
+registered workspace. A request workspace or working directory is not
+the read root. No registered workspace means no read. The broker
+refuses a `.git` component or a bare-repo name ending in `.git`, a
+hard link, and the other secret names, on the asked token and on the
+cleaned workspace path. The byte budget is `(num_ctx - num_predict -
+1536) * 2`, clamped to 0..64 KiB: 5088 at the defaults (4096/16), 4928
+when explain raises `num_predict` to 96, and 13280 at 8192/16. Each
+file is at most the smaller of 32 KiB and that budget. Over the budget,
+the broker asks and does not send the read. A decider that does not
+report a budget keeps 32 KiB per file and 64 KiB total. File text is
+untrusted data in the user message. A second `need_info`, a refused
+path, or any error asks. The audit records the path, the digest, and
+the size. It does not record the bytes.
 
 `num_ctx`, `temperature`, `num_predict`, `keep_alive`, and `timeout_cap`
 are stored only from the managed policy file, same as `model_may_allow`.
 A valid local value is ignored, and the daemon logs a warning. An
 out-of-range value refuses startup and clears the decider. A call with
 a bad shape asks and does not send HTTP. `timeout_cap`, when set, is
-applied with the hard max: the stored timeout is the minimum of the
-configured timeout, 2 seconds, and the cap. A cap above 2 seconds does
-not raise the max. A bad timeout string is still a load warning. A bad
-cap is not. A reload that fails to load, including a non-loopback
-endpoint, clears the live decider.
+applied after the tier: a local timeout is at most 2 seconds, a
+managed timeout is at most 60 seconds, and the cap can only lower
+that. A cap above 2 seconds does not raise a local timeout. A bad
+timeout string is still a load warning. A bad cap is not. A reload
+that fails to load, including a non-loopback endpoint or a path
+overlap, clears the live decider. `explain` may be set in either file.
+A non-bool refuses startup. `load_timeout` is managed-only. A local-only
+config stays at 0. The 30 second default is filled only when the managed
+file has a `decision_model` section.
 
 `model_may_allow` is stored only from the managed policy file. The same
 key in the local file is ignored, and the daemon logs a warning. Keys
@@ -580,8 +621,11 @@ merge: a present key replaces that key. A managed file that sets only
 `model_may_allow` does not clear a local endpoint or turn the model
 off. When the flag is false, a model allow is an ask. When it is true,
 a model allow of one command is an allow only for a literal, eligible,
-non-compound command that is not critical and has no git risk, on
-Linux. Any other single-command allow is an ask.
+non-compound command that is not critical, has no git risk, and does
+not name a protected or git-secret path, on Linux. Protected-path and
+git-secret checks match the spelled token and its cleaned form, so
+`.git/./config` is the same as `.git/config`. Any other single-command
+allow is an ask.
 
 A shell compound is split only on an unquoted `|` or `&&`. A leading
 literal `cd` under `/work` may be peeled when the directory stays
@@ -701,8 +745,9 @@ The model does not run on a resumed approval. A model deny, a model
 ask, and a model failure do not fall through to the ceiling or to
 read-only auto-allow. A model allow is an allow only when managed
 `model_may_allow` is on and the command is a literal, eligible,
-non-compound call that is not critical and has no git risk, on Linux.
-Any other model allow is an ask. A one-time approval is consumed before
+non-compound call that is not critical, has no git risk, and does not
+name a protected or git-secret path, on Linux. Any other model allow
+is an ask. A one-time approval is consumed before
 the ask rule, so the next identical call asks again. An ask rule still
 wins over the ceiling and over the decision model, including a pattern
 or legacy ask. It does not win over the hard deny.
