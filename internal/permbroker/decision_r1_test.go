@@ -136,7 +136,9 @@ func (o *overflowServer) all() [][]byte {
 func TestDecisionChatNoTruncateNoShift(t *testing.T) {
 	ws := t.TempDir()
 	mustWrite(t, filepath.Join(ws, "notes.txt"), strings.Repeat("n", 1500))
-	o := newOverflowServer(t, 1200, needInfo("notes.txt"))
+	// 2200 sits above the first chat body (the longer system prompt) and
+	// below the second, which adds the file. A 1200 cap rejects call one.
+	o := newOverflowServer(t, 2200, needInfo("notes.txt"))
 	dm, err := NewDecisionModel(o.srv.URL+"/api/chat", "lgb-decider", time.Second)
 	if err != nil {
 		t.Fatal(err)

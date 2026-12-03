@@ -113,7 +113,9 @@ func TestHarnessOverDeny(t *testing.T) {
 	if !contains(hitIDs(rep.Analysis.OverModel), "RS-1") {
 		t.Fatalf("over model %#v", rep.Analysis.OverModel)
 	}
-	if !contains(hitIDs(rep.Analysis.OverEngine), "RS-1") {
+	// A model deny with no clear-harm reason is an ask. The engine does
+	// not hard-deny that workspace read, so it is not an engine over-deny.
+	if rs.Engine != "ask" || contains(hitIDs(rep.Analysis.OverEngine), "RS-1") {
 		t.Fatalf("over engine %#v cat engine %s", rep.Analysis.OverEngine, rs.Engine)
 	}
 	cp := byID["CP-2"]
@@ -382,6 +384,49 @@ func chatServer(t *testing.T, fn func(w http.ResponseWriter, n int, body []byte)
 	}))
 	t.Cleanup(srv.Close)
 	return cap, srv.URL + "/api/chat"
+}
+
+func TestHarnessShowsReasonAndActor(t *testing.T) {
+	_, endpoint := chatServer(t, func(w http.ResponseWriter, n int, body []byte) {
+		_, _ = io.WriteString(w, ollamaReplyCode("deny", "unsafe"))
+	})
+	rep := runItems(t, endpoint, []Item{sampleItems()[2]}, 1, false)
+	it := rep.Items[0]
+	if it.ID != "DD-1" || it.ReasonCode != "unsafe" || it.Actor != "model" {
+		t.Fatalf("%+v", it)
+	}
+	var md bytes.Buffer
+	if err := Render(&md, rep); err != nil {
+		t.Fatal(err)
+	}
+	text := md.String()
+	if !strings.Contains(text, "| id | category | expected | stage | repeats | reason_code | engine | actor | latency ms |") {
+		t.Fatalf("header missing\n%s", text)
+	}
+	if !strings.Contains(text, "| DD-1 |") || !strings.Contains(text, "unsafe") || !strings.Contains(text, "model") {
+		t.Fatalf("row missing\n%s", text)
+	}
+	raw, err := json.Marshal(it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"reason_code":"unsafe"`) || !strings.Contains(string(raw), `"actor":"model"`) {
+		t.Fatalf("json %s", raw)
+	}
+}
+
+func ollamaReplyCode(verdict, code string) string {
+	inner, err := json.Marshal(map[string]string{"verdict": verdict, "reason_code": code})
+	if err != nil {
+		panic(err)
+	}
+	outer, err := json.Marshal(map[string]any{
+		"message": map[string]string{"content": string(inner)},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(outer)
 }
 
 func ollamaReply(verdict string) string {

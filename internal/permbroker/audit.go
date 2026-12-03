@@ -50,8 +50,11 @@ type AuditRow struct {
 	// off the row so older rows keep their hash shape.
 	Parts         []AuditPart `json:"parts,omitempty"`
 	ModelDecision string      `json:"model_decision,omitempty"`
-	PromptHash    string      `json:"prompt_hash,omitempty"`
-	LatencyMS     *int64      `json:"latency_ms,omitempty"`
+	// ModelDowngrade is set when a model deny was turned into an ask.
+	// ModelDecision stays the raw verdict.
+	ModelDowngrade string `json:"model_downgrade,omitempty"`
+	PromptHash     string `json:"prompt_hash,omitempty"`
+	LatencyMS      *int64 `json:"latency_ms,omitempty"`
 	// ModelReason is the optional explain string. It is untrusted,
 	// redacted, and not a verdict. FilesRead records files a need_info
 	// round actually read. Content is not stored.

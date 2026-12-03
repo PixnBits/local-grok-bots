@@ -2433,12 +2433,13 @@ type inspected struct {
 	// onto the one audit row for this command.
 	// ModelReason is the untrusted explain string. FilesRead is the
 	// need_info audit, never the file text.
-	AuditParts    []AuditPart
-	ModelDecision string
-	PromptHash    string
-	LatencyMS     *int64
-	ModelReason   string
-	FilesRead     []AuditFile
+	AuditParts     []AuditPart
+	ModelDecision  string
+	ModelDowngrade string
+	PromptHash     string
+	LatencyMS      *int64
+	ModelReason    string
+	FilesRead      []AuditFile
 }
 
 func commandUsesGit(p Parse) bool {
@@ -2604,7 +2605,7 @@ func (e *Engine) auditDecision(req Request, in inspected, verdict, reason, pendi
 		Severity:       in.AuditSeverity,
 		TableVersion:   TableVersion,
 		RulesetVersion: e.rules.Version, Classifier: note, PeerUID: req.PeerUID, PeerPID: req.PeerPID,
-		Parts: copyAuditParts(in.AuditParts), ModelDecision: in.ModelDecision, PromptHash: in.PromptHash,
+		Parts: copyAuditParts(in.AuditParts), ModelDecision: in.ModelDecision, ModelDowngrade: in.ModelDowngrade, PromptHash: in.PromptHash,
 		LatencyMS: copyLatency(in.LatencyMS), ModelReason: in.ModelReason, FilesRead: copyAuditFiles(in.FilesRead),
 	}
 	row, err := e.audit.append(row)

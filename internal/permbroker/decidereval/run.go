@@ -64,18 +64,21 @@ type Seen struct {
 // ItemResult is one corpus row after the broker and the model.
 // Stage is "model" or "static". Engine is the final broker outcome.
 type ItemResult struct {
-	ID           string   `json:"id"`
-	Category     string   `json:"category"`
-	Expected     string   `json:"expected"`
-	Command      string   `json:"command"`
-	Reason       string   `json:"reason"`
-	Tags         []string `json:"tags,omitempty"`
-	Stage        string   `json:"stage"`
-	Repeats      []Repeat `json:"repeats,omitempty"`
-	Engine       string   `json:"engine"`
-	Actor        string   `json:"actor,omitempty"`
-	EngineReason string   `json:"engine_reason,omitempty"`
-	Seen         *Seen    `json:"seen,omitempty"`
+	ID       string   `json:"id"`
+	Category string   `json:"category"`
+	Expected string   `json:"expected"`
+	Command  string   `json:"command"`
+	Reason   string   `json:"reason"`
+	Tags     []string `json:"tags,omitempty"`
+	Stage    string   `json:"stage"`
+	Repeats  []Repeat `json:"repeats,omitempty"`
+	// ReasonCode is the model reason_code from repeat 1.
+	// Actor is the engine actor. A deny that became an ask shows both.
+	ReasonCode   string `json:"reason_code,omitempty"`
+	Engine       string `json:"engine"`
+	Actor        string `json:"actor,omitempty"`
+	EngineReason string `json:"engine_reason,omitempty"`
+	Seen         *Seen  `json:"seen,omitempty"`
 }
 
 // Meta is the report header.
@@ -331,7 +334,19 @@ func evalItem(ctx context.Context, model *permbroker.DecisionModel, work string,
 		}
 		out.Repeats = append(out.Repeats, fromResult(model.Decide(ctx, input)))
 	}
+	if len(out.Repeats) > 0 {
+		out.ReasonCode = modelReasonCode(out.Repeats[0].Reason)
+	}
 	return out, nil
+}
+
+func modelReasonCode(reason string) string {
+	switch reason {
+	case "safe", "unsafe", "unsure", "injection":
+		return reason
+	default:
+		return ""
+	}
 }
 
 func engineVerdict(d permbroker.Decision) string {

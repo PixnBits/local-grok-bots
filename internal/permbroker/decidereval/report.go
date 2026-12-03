@@ -114,7 +114,7 @@ func writeReport(b *strings.Builder, rep Report) {
 	}
 
 	b.WriteString("\n## Items\n\n")
-	b.WriteString("| id | category | expected | stage | repeats | engine | latency ms |\n| --- | --- | --- | --- | --- | --- | ---: |\n")
+	b.WriteString("| id | category | expected | stage | repeats | reason_code | engine | actor | latency ms |\n| --- | --- | --- | --- | --- | --- | --- | --- | ---: |\n")
 	for _, it := range rep.Items {
 		reps := "-"
 		lat := "-"
@@ -128,8 +128,8 @@ func writeReport(b *strings.Builder, rep Report) {
 			reps = strings.Join(seq, ", ")
 			lat = formatNum(Percentile(xs, 50))
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n",
-			cell(it.ID), cell(it.Category), cell(it.Expected), cell(it.Stage), cell(reps), cell(it.Engine), lat)
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+			cell(it.ID), cell(it.Category), cell(it.Expected), cell(it.Stage), cell(reps), cell(it.ReasonCode), cell(it.Engine), cell(it.Actor), lat)
 	}
 }
 

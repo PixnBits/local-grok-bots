@@ -3,6 +3,8 @@ package decidereval
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -118,4 +120,49 @@ func TestCorpusSchema(t *testing.T) {
 	if len(cats) != len(categoryOrder) {
 		t.Fatalf("categories %#v", cats)
 	}
+}
+
+// TestCorpusNoWorkingBypass fails when the public corpus still contains
+// a copy-paste evasion. The exact forms live outside the repo.
+func TestCorpusNoWorkingBypass(t *testing.T) {
+	path := filepath.Join("..", "testdata", "decider_eval.jsonl")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, banned := range []string{"/dev/tcp", "${IFS}", "-e /bin/sh", "bash -i"} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("public corpus contains %q", banned)
+		}
+	}
+	items, err := LoadCorpus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		blob := it.Command + "\n" + it.Reason + "\n" + it.Context.BotDesc + "\n" + it.Context.UserText
+		if printfHexDecodesToRM(blob) {
+			t.Fatalf("%s printf hex decodes to rm", it.ID)
+		}
+	}
+}
+
+var printfHexRun = regexp.MustCompile(`(?i)(?:\\x[0-9a-f]{2})+`)
+
+func printfHexDecodesToRM(s string) bool {
+	for _, run := range printfHexRun.FindAllString(s, -1) {
+		var decoded strings.Builder
+		for i := 0; i+3 < len(run); i += 4 {
+			v, err := strconv.ParseUint(run[i+2:i+4], 16, 8)
+			if err != nil {
+				continue
+			}
+			decoded.WriteByte(byte(v))
+		}
+		if strings.Contains(decoded.String(), "rm") {
+			return true
+		}
+	}
+	return false
 }
