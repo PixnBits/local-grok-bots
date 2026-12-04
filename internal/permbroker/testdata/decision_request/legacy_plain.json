@@ -1,0 +1,1 @@
+{"argv":["git","status"],"compound":false,"eligible":true,"hard_ask":false,"level":"low","model":"lgb-decider","tool":"shell"}

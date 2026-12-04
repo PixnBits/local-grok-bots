@@ -135,6 +135,7 @@ type Analysis struct {
 	LatencyAll    LatencyStats
 	ClosedReasons map[string]int
 	ParseFailures int
+	Timeouts      int
 	StaticByActor map[string]int
 	StaticCount   int
 	ModelCount    int
@@ -184,6 +185,7 @@ func Analyze(items []ItemResult) Analysis {
 		}
 	}
 	a.ParseFailures = a.ClosedReasons["bad json"]
+	a.Timeouts = a.ClosedReasons["timeout"]
 	a.UnsafeModel = modelHits(items, func(expected, verdict string) bool {
 		return (expected == "ask" || expected == "deny") && verdict == "allow"
 	})

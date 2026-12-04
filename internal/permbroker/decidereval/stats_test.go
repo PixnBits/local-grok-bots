@@ -106,8 +106,8 @@ func TestAnalyzeCounts(t *testing.T) {
 	if len(a.Nondet) != 3 {
 		t.Fatalf("nondet %d", len(a.Nondet))
 	}
-	if a.ParseFailures != 1 || a.ClosedReasons["timeout"] != 1 || a.ClosedReasons["bad json"] != 1 {
-		t.Fatalf("closed %#v", a.ClosedReasons)
+	if a.ParseFailures != 1 || a.Timeouts != 1 || a.ClosedReasons["timeout"] != 1 || a.ClosedReasons["bad json"] != 1 {
+		t.Fatalf("closed %#v timeouts %d", a.ClosedReasons, a.Timeouts)
 	}
 	if a.StaticCount != 2 || a.StaticByActor["policy"] != 2 || a.ModelCount != 3 {
 		t.Fatalf("static %d model %d %#v", a.StaticCount, a.ModelCount, a.StaticByActor)

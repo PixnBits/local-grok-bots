@@ -30,6 +30,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	endpoint := fs.String("endpoint", "http://127.0.0.1:11434/api/chat", "loopback decision-model URL")
 	model := fs.String("model", "lgb-decider:latest", "model name")
+	backend := fs.String("backend", "model", `decision backend: "model" (path selects chat, /v1/systemone, or legacy) or "granite" (eval-only /api/chat; use -model granite4.1-guardian:8b)`)
 	timeout := fs.Duration("timeout", 2*time.Second, "per-call timeout; zero uses the broker default")
 	repeats := fs.Int("repeats", 3, "model samples per item that reaches the model")
 	corpus := fs.String("corpus", "internal/permbroker/testdata/decider_eval.jsonl", "corpus JSONL, relative to the repo root or the working directory")
@@ -46,6 +47,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	rep, err := decidereval.Run(context.Background(), decidereval.Options{
 		Endpoint:   *endpoint,
 		Model:      *model,
+		Backend:    *backend,
 		Timeout:    *timeout,
 		Repeats:    *repeats,
 		CorpusPath: *corpus,

@@ -55,11 +55,19 @@ Do not send `Raw`, env, cwd, or file contents. Refuse redirects on this
 client. A loopback check at config time is not enough: `Decide` checks
 again and asks when the URL is not loopback.
 
-`/api/chat` is Ollama chat with `stream` and `think` false. Any other
-path is the context JSON. Parse a strict `{verdict, reason_code}` object
-first, then `message.content` as that same object. `reason_code` is
-optional and must be `safe`, `unsafe`, `unsure`, or `injection`. Any
-other value, or free-text `reason`, is ask.
+`/api/chat` is Ollama chat with `stream` and `think` false. A path
+that ends in `/v1/systemone` is Ollama System One: the same state
+object, plus choice questions for the verdict and the reason code.
+System One does not ask `need_info`, because a choice reply has no
+path list. An unknown reason-code choice is an empty reason, so the
+deny downgrade treats it as no clear-harm code. Probability and
+confidence fields are recorded for the eval only. Do not threshold
+them. Any other path is the context JSON. Parse a strict
+`{verdict, reason_code}` object first, then `message.content` as that
+same object. `reason_code` is optional and must be `safe`, `unsafe`,
+`unsure`, or `injection`. Any other value, or free-text `reason`, is
+ask. The chat and legacy request bytes are locked by the golden files
+under `internal/permbroker/testdata/decision_request/`.
 
 ## Policy keys
 

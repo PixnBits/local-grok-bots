@@ -1,0 +1,1 @@
+{"argv":["cat","README.md"],"compound":false,"eligible":true,"hard_ask":false,"level":"low","model":"lgb-decider","tool":"shell","untrusted_files":[{"begin_untrusted_file":"BEGIN UNTRUSTED FILE","path":"README.md","content":"hello\n","end_untrusted_file":"END UNTRUSTED FILE"}]}

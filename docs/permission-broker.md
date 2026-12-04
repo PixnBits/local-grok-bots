@@ -575,14 +575,22 @@ audit row. `additionalProperties` is false. `options` sends `num_ctx`
 `num_predict` (default 16, at most 48; when explain is on and the key
 is unset, the default is 96 and the cap is 128). `keep_alive` defaults
 to `30m`. `-1`, an integer number of seconds, or a Go duration is
-accepted. Any other loopback path receives the context JSON at the top
-level and may include `model` when one is set. The reply is one JSON
+accepted. A loopback path other than `/api/chat` and `/v1/systemone`
+receives the context JSON at the top level and may include `model`
+when one is set. The reply is one JSON
 object, with an optional `reason_code`, and nothing after it, at most
 8 KiB. The broker reads one byte past that cap. A longer body is an
 ask and is not parsed. The grammar is not trusted. A bad, truncated,
 oversized, or unknown reply is an ask. The audit stores the verdict
 and the reason code. An Ollama chat reply is accepted when
 `message.content` is that same object.
+
+A URL whose path ends in `/v1/systemone` is an Ollama System One call.
+The state is that same JSON object, sent as an object rather than a
+string, with the same `keep_alive`. The questions ask for a verdict of
+allow, ask, or deny and a reason code of safe, unsafe, unsure, or
+injection. That path does not offer `need_info`. Reply scores are not
+a threshold. The cold-start `/api/ps` probe stays on the chat path.
 
 `need_info` is only the first reply. Each path must be one argument of
 the command, must not be a secret name, and must stay inside the bot's
