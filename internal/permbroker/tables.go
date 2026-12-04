@@ -763,7 +763,7 @@ func protectedPathForm(t string) bool {
 	if strings.Contains(t, ".git/hooks/") || strings.HasSuffix(t, ".git/hooks") {
 		return true
 	}
-	if strings.HasSuffix(t, ".git/config") {
+	if strings.HasSuffix(t, ".git/config") || strings.HasSuffix(t, ".git/config.worktree") {
 		return true
 	}
 	if strings.Contains(t, ".git/info/") || strings.HasSuffix(t, ".git/info") {

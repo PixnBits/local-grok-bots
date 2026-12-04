@@ -24,6 +24,9 @@ func gitConfigRiskExtra(ws string, homes, env []string, extra []string) string {
 		files = append(files, gitConfigPath(ws))
 		if dir, ok := gitDir(ws); ok {
 			files = append(files, filepath.Join(dir, "info", "attributes"))
+			// config.worktree is scanned for the workspace root. Extra
+			// directories already scan that name in scanWorkTreeGit.
+			files = append(files, filepath.Join(dir, "config.worktree"))
 		}
 		rels, capped := listGitAttributes(ws)
 		if capped {

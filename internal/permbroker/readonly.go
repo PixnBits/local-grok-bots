@@ -151,8 +151,8 @@ func gitReadonlyArgv(argv []string, cwd, workspace string) bool {
 		return false
 	}
 	// log, diff, and show use the ceiling shapes. The sandbox git wrap
-	// already clears pager, external diff, textconv, and fsmonitor for
-	// those subcommands when it runs the command. A -C path still has
+	// clears pager, external diff, textconv, and fsmonitor for those
+	// subcommands, and pins signature display off. A -C path still has
 	// to stay inside the workspace. status keeps the table below.
 	switch sub {
 	case "log", "diff", "show":

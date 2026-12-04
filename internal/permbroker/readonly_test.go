@@ -298,6 +298,11 @@ func TestGolden_ReadonlyGitLogDiffShow(t *testing.T) {
 func TestGolden_ReadonlySedAndFilters(t *testing.T) {
 	e, ws := readonlyEngine(t, true)
 	mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
+	// A file named "-" still must not be a print operand.
+	mustWrite(t, filepath.Join(ws, "-"), "dash\n")
+	if !resolvesInside("-", ws, ws) {
+		t.Fatal("dash file did not resolve inside the workspace")
+	}
 	allow := []string{
 		"sed -n '1,20p' /work/x",
 		"sed -n -e '1,$p' f",
@@ -331,8 +336,21 @@ func TestGolden_ReadonlySedAndFilters(t *testing.T) {
 		"sed -n -f script /work/x",
 		"sed --debug -n 1p /work/x",
 		"sed -n '1w /tmp/out' /work/x",
+		"sed -n '1w /tmp/op' f",
+		"sed -n '1W /tmp/op' f",
+		"sed -n '1p;w /tmp/op' f",
+		"sed -n 'w /tmp/p' f",
+		"sed -n 's/a/b/w /tmp/op' f",
+		"sed -n '1e echo p' f",
 		"sed -n '1e' /work/x",
+		"sed -n '/a/p' f",
+		"sed -n '1,/a/p' f",
 		"sed -n '1r /etc/passwd' /work/x",
+		"sed -n -f /work/f f",
+		"sed --in-place -n 1p f",
+		"sed 1p f",
+		"sed -n 1p -",
+		"sed -n -- 1p -",
 		"sed -E -n 1p /work/x",
 		"sed -n 1p /work/x /work/f",
 		"sed -n 1p /etc/passwd",
@@ -394,6 +412,44 @@ func TestGolden_ReadonlyPagerStatusAsks(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestGolden_ReadonlyRedirectDoesNotAllow(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	mustWrite(t, filepath.Join(ws, "README.md"), "hello\n")
+	wantReadonlyAsk(t, e, ws, "cat README.md > out.txt")
+}
+
+func TestGolden_ReadonlyWorktreeConfigAsks(t *testing.T) {
+	// config.worktree is scanned. A program named there is not run, and
+	// git log and git show ask.
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "marker")
+	helper := filepath.Join(dir, "helper")
+	mustWrite(t, helper, "#!/bin/sh\ntouch '"+marker+"'\n")
+	if err := os.Chmod(helper, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n"
+	plant := "[log]\n\tshowSignature = true\n[gpg]\n\tprogram = " + helper + "\n"
+	cmds := []string{
+		"git log",
+		"git log --oneline",
+		"git show --stat HEAD",
+		"git diff --stat",
+		"git status",
+		"cat .git/config.worktree",
+	}
+	for _, cmd := range cmds {
+		t.Run(cmd, func(t *testing.T) {
+			e, ws := readonlyPlantedEngine(t, body)
+			mustWrite(t, filepath.Join(ws, ".git", "config.worktree"), plant)
+			wantReadonlyAsk(t, e, ws, cmd)
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("configured program ran: %v", err)
+			}
+		})
+	}
 }
 
 func TestGolden_ReadonlyGitPlantedRiskAsks(t *testing.T) {

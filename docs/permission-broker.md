@@ -241,7 +241,8 @@ environment allowlist. A rule names a command only when argv0 resolves
 to an allowlisted binary on that PATH. An assignment prefix is never
 eligible. The jail git wrapper sets a narrow config for `run_shell`,
 including an empty fsmonitor, no external diff, and a protocol list of
-https and ssh. http is added while the loopback credential proxy is in
+https and ssh. `log`, `diff`, and `show` also pin `gpg.program`, each
+`gpg.<format>.program`, and `log.showSignature` off. http is added while the loopback credential proxy is in
 use. A local repository positional unsets that list and sets `protocol.file.allow=user`
 for the command; `file` is not exported. A file URL or path that is only an
 option value is checked and does not set that bit. File protocol is armed only
@@ -430,7 +431,7 @@ scan finds any of the following. Config keys, in any subsection, are
 `ext::` asks as well. `include` and `includeIf` still ask. Attribute
 files ask when `diff`, `merge`, or `filter` is set to a driver name. A
 bare `diff`, `-diff`, or `binary` does not. The scan reads the repo
-config and include targets that resolve, every `.gitattributes` file in
+config, `<git-dir>/config.worktree`, and include targets that resolve, every `.gitattributes` file in
 the worktree, `<git-dir>/info/attributes`, the system git config, each home's `.gitconfig`,
 `~/.config/git/config`, and `~/.config/git/attributes`, the file named
 by `core.attributesFile`, and `GIT_*` variables in the environment
@@ -450,7 +451,8 @@ assignment prefix on a git command. Identity variables such as
 the one at the worktree root. A directory reached by a symlink inside
 the worktree that contains a `.gitattributes` file asks, and that file
 is not added to the baseline. The walk skips the contents of `.git`
-except `info/attributes`, which is read on its own. Too many attribute
+except `info/attributes`, which is read on its own. `config.worktree` is
+read by the config scan, not by that walk. Too many attribute
 files, or a tree that is too deep to finish, asks. A hook in
 `<git-dir>/hooks` asks when it is a symlink or an executable file and
 its name does not end in `.sample`. `core.hooksPath` is not followed.

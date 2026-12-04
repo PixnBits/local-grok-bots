@@ -71,7 +71,15 @@ func underHooks(rel string) bool {
 
 func isGitConfigRel(rel string) bool {
 	parts := splitRel(rel)
-	return len(parts) >= 2 && parts[len(parts)-2] == ".git" && parts[len(parts)-1] == "config"
+	if len(parts) < 2 || parts[len(parts)-2] != ".git" {
+		return false
+	}
+	switch parts[len(parts)-1] {
+	case "config", "config.worktree":
+		return true
+	default:
+		return false
+	}
 }
 
 func isUserGitConfig(rel string) bool {
