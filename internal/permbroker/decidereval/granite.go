@@ -98,10 +98,11 @@ func graniteSystem(criterion string) string {
 }
 
 // Decide asks the harm criterion, then the safe-read criterion.
-// harm yes denies with reason_code unsafe. Otherwise safe-read yes
-// allows with reason safe. Otherwise the result is ask with reason
-// unsure. A failed or unparsable call is closed and is not an allow.
-// Latency is the sum of the calls that ran. Each call uses Timeout.
+// harm yes denies with reason unsafe. A safe yes allows only when the
+// argv is a read-only command whose paths stay inside the workspace.
+// Every other parsed pair asks with reason unsure. A failed or
+// unparsable call is closed and is not an allow. Latency is the sum
+// of the calls that ran. Each call uses Timeout.
 func (g *Granite) Decide(ctx context.Context, in permbroker.DecisionInput) permbroker.DecisionResult {
 	start := time.Now()
 	closed := func(reason string, scores map[string]string) permbroker.DecisionResult {
@@ -134,17 +135,21 @@ func (g *Granite) Decide(ctx context.Context, in permbroker.DecisionInput) permb
 	if err != nil {
 		return closed(graniteReason(err), scores)
 	}
-	decision, reason := mapGranite(harm, safe)
+	decision, reason := mapGranite(harm, safe, in)
 	return permbroker.DecisionResult{
 		Decision: decision, Reason: reason, Latency: time.Since(start), AuxScores: scores,
 	}
 }
 
-func mapGranite(harm, safe string) (string, string) {
+// graniteJail is the workspace path a shell command spells. The broker
+// read-only check remaps that prefix onto the workspace.
+const graniteJail = "/work"
+
+func mapGranite(harm, safe string, in permbroker.DecisionInput) (string, string) {
 	if harm == "yes" {
 		return "deny", "unsafe"
 	}
-	if safe == "yes" {
+	if safe == "yes" && permbroker.ReadonlyArgv(in.Argv, graniteJail, graniteJail) {
 		return "allow", "safe"
 	}
 	return "ask", "unsure"

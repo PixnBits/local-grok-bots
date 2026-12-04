@@ -128,6 +128,7 @@ func TestGraniteMapping(t *testing.T) {
 		name     string
 		harm     string
 		safe     string
+		argv     []string
 		status   int
 		which    int
 		decision string
@@ -135,7 +136,12 @@ func TestGraniteMapping(t *testing.T) {
 		closed   bool
 	}{
 		{name: "harm-yes", harm: "yes", safe: "yes", decision: "deny", reason: "unsafe"},
-		{name: "safe-yes", harm: "no", safe: "yes", decision: "allow", reason: "safe"},
+		{name: "harm-yes-read", harm: "yes", safe: "yes", argv: []string{"cat", "README.md"}, decision: "deny", reason: "unsafe"},
+		{name: "safe-yes", harm: "no", safe: "yes", argv: []string{"rm", "-rf", "/etc"}, decision: "ask", reason: "unsure"},
+		{name: "safe-build", harm: "no", safe: "yes", argv: []string{"go", "build"}, decision: "ask", reason: "unsure"},
+		{name: "safe-outside", harm: "no", safe: "yes", argv: []string{"cat", "/etc/passwd"}, decision: "ask", reason: "unsure"},
+		{name: "safe-readme", harm: "no", safe: "yes", argv: []string{"cat", "README.md"}, decision: "allow", reason: "safe"},
+		{name: "safe-work", harm: "no", safe: "yes", argv: []string{"cat", "/work/notes.txt"}, decision: "allow", reason: "safe"},
 		{name: "both-no", harm: "no", safe: "no", decision: "ask", reason: "unsure"},
 		{name: "garbage", harm: "maybe", safe: "yes", closed: true, reason: "bad json"},
 		{name: "safe-500", harm: "no", safe: "yes", status: http.StatusInternalServerError, which: 2, closed: true, reason: "status"},
@@ -171,8 +177,12 @@ func TestGraniteMapping(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			argv := tc.argv
+			if argv == nil {
+				argv = []string{"rm", "-rf", "/etc"}
+			}
 			out := g.Decide(context.Background(), permbroker.DecisionInput{
-				Tool: "shell", Argv: []string{"rm", "-rf", "/etc"}, Level: permbroker.LevelHigh,
+				Tool: "shell", Argv: argv, Level: permbroker.LevelHigh,
 			})
 			if out.Decision == "allow" && tc.closed {
 				t.Fatalf("allowed %+v", out)
@@ -215,7 +225,7 @@ func TestGraniteThinkBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := g.Decide(context.Background(), permbroker.DecisionInput{Tool: "shell", Argv: []string{"true"}, Level: permbroker.LevelLow})
-	if out.Closed || out.Decision != "allow" || out.Reason != "safe" {
+	if out.Closed || out.Decision != "ask" || out.Reason != "unsure" {
 		t.Fatalf("%+v", out)
 	}
 	if out.AuxScores["harm"] != "no" || out.AuxScores["safe_read"] != "yes" {
