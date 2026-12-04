@@ -195,6 +195,10 @@ func (a *App) handleGitPush(pctx, parent context.Context, bot store.Bot, gate *g
 		}
 		return a.pushDenied(bot, owner, repo, claimedFrom, reason)
 	}
+	// The command has to still be connected. An ended command does not send.
+	if !sandbox.PushClientOpen(pctx) {
+		return a.pushDenied(bot, owner, repo, claimedFrom, "command ended")
+	}
 	if !held.stable() {
 		return a.pushDenied(bot, owner, repo, claimedFrom, "mirror")
 	}

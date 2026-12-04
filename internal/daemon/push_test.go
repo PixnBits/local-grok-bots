@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -13,9 +14,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -641,6 +644,165 @@ echo PUSH_DONE
 		assertNoPushSecret(t, app, auditPath, out, logBody(t, srv.URL))
 	})
 
+	t.Run("foreground card outlives prompt timeout", func(t *testing.T) {
+		app, evals, auditPath := newPushApp(t)
+		enableJobs(t, app)
+		prevCap := shellRunCap
+		t.Cleanup(func() { shellRunCap = prevCap })
+		shellRunCap = 3 * time.Minute
+		const reminder = 200 * time.Millisecond
+		app.editPol(func(p *policy.Policy) {
+			p.PromptTimeout = reminder
+			p.OllamaShellTimeout = 3 * time.Minute
+		})
+		srv := serve(t, app)
+		bot := createGrantedBot(t, srv.URL, "Ada", []string{"git", "github"})
+		res, body := do(t, "PATCH", srv.URL+"/api/bots/"+bot.ID, map[string]any{"github_allow": []string{"acme/widgets"}}, "")
+		if res.StatusCode != 200 {
+			t.Fatalf("allow %d %s", res.StatusCode, body)
+		}
+		errc := make(chan error, 1)
+		go func() {
+			defer close(errc)
+			deadline := time.Now().Add(90 * time.Second)
+			var card map[string]any
+			for time.Now().Before(deadline) && card == nil {
+				list := app.perm.Pending(bot.ID)
+				if len(list) == 0 {
+					time.Sleep(20 * time.Millisecond)
+					continue
+				}
+				card = list[0]
+			}
+			if card == nil || card["tool"] != "git_push" {
+				errc <- fmt.Errorf("card %#v", card)
+				return
+			}
+			if card["persistent"] == true {
+				errc <- fmt.Errorf("persistent %#v", card["persistent"])
+				return
+			}
+			if _, ok := card["deadline"]; ok {
+				errc <- fmt.Errorf("deadline %#v", card["deadline"])
+				return
+			}
+			runID, _ := card["run_id"].(string)
+			if strings.HasPrefix(runID, "job:") {
+				errc <- fmt.Errorf("run_id %q", runID)
+				return
+			}
+			cid, _ := card["id"].(string)
+			// Past the reminder, and past the former push bound of one reminder plus 15s.
+			time.Sleep(reminder + 15*time.Second + 300*time.Millisecond)
+			list := app.perm.Pending(bot.ID)
+			if len(list) != 1 || list[0]["id"] != cid {
+				errc <- fmt.Errorf("pending after reminder %#v", list)
+				return
+			}
+			if err := app.perm.DecideFor(bot.ID, runID, cid, permission.AllowOnce); err != nil {
+				errc <- err
+			}
+		}()
+		out, err := app.dispatchTool(t.Context(), bot, "run_shell", map[string]any{
+			"command": feature("feature-timeout", "note-timeout", "git push https://github.com/acme/widgets.git feature-timeout"),
+		})
+		if aerr := <-errc; aerr != nil {
+			t.Error(aerr)
+		}
+		if err != nil || !strings.Contains(out, "git push sent") || !strings.Contains(out, "PUSH_DONE") {
+			t.Fatalf("send: %v\n%s", err, out)
+		}
+		if evals.Load() == 0 {
+			t.Fatal("card path did not call Evaluate")
+		}
+		assertNoPushSecret(t, app, auditPath, out, logBody(t, srv.URL))
+	})
+
+	t.Run("ended command does not send", func(t *testing.T) {
+		app, evals, auditPath := newPushApp(t)
+		enableJobs(t, app)
+		prevCap := shellRunCap
+		t.Cleanup(func() { shellRunCap = prevCap })
+		shellRunCap = 3 * time.Minute
+		srv := serve(t, app)
+		bot := createGrantedBot(t, srv.URL, "Ada", []string{"git", "github"})
+		res, body := do(t, "PATCH", srv.URL+"/api/bots/"+bot.ID, map[string]any{"github_allow": []string{"acme/widgets"}}, "")
+		if res.StatusCode != 200 {
+			t.Fatalf("allow %d %s", res.StatusCode, body)
+		}
+		packsBefore := packs.Load()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		errc := make(chan error, 1)
+		go func() {
+			defer close(errc)
+			deadline := time.Now().Add(90 * time.Second)
+			var card map[string]any
+			for time.Now().Before(deadline) && card == nil {
+				list := app.perm.Pending(bot.ID)
+				if len(list) == 0 {
+					time.Sleep(20 * time.Millisecond)
+					continue
+				}
+				card = list[0]
+			}
+			if card == nil || card["tool"] != "git_push" {
+				errc <- fmt.Errorf("card %#v", card)
+				return
+			}
+			cid, _ := card["id"].(string)
+			runID, _ := card["run_id"].(string)
+			n, seen := killPushClients()
+			if n == 0 {
+				errc <- fmt.Errorf("push client was not running\n%s", strings.Join(seen, "\n"))
+				cancel()
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+			if len(app.perm.Pending(bot.ID)) != 1 {
+				errc <- fmt.Errorf("card ended with the client: %#v", app.perm.Pending(bot.ID))
+				cancel()
+				return
+			}
+			if err := app.perm.DecideFor(bot.ID, runID, cid, permission.AllowOnce); err != nil {
+				errc <- err
+				cancel()
+				return
+			}
+			wait := time.Now().Add(10 * time.Second)
+			for time.Now().Before(wait) {
+				b, rerr := os.ReadFile(auditPath)
+				if rerr == nil && strings.Contains(string(b), `"reason":"command ended"`) {
+					cancel()
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			errc <- errors.New("audit did not record command ended")
+			cancel()
+		}()
+		out, err := app.dispatchTool(ctx, bot, "run_shell", map[string]any{
+			"command": feature("feature-ended", "note-ended", "git push https://github.com/acme/widgets.git feature-ended &\nsleep 45"),
+		})
+		if aerr := <-errc; aerr != nil {
+			t.Error(aerr)
+		}
+		raw := readAudit(t, auditPath)
+		if !strings.Contains(raw, `"reason":"command ended"`) || strings.Contains(raw, `"reason":"sent"`) {
+			t.Fatalf("audit:\n%s\nout:\n%s\nerr:%v", raw, out, err)
+		}
+		if packs.Load() != packsBefore {
+			t.Fatalf("packs %d -> %d\n%s", packsBefore, packs.Load(), out)
+		}
+		if strings.Contains(out, "git push sent") {
+			t.Fatalf("sent after the client was gone:\n%s", out)
+		}
+		if evals.Load() == 0 {
+			t.Fatal("card path did not call Evaluate")
+		}
+		assertNoPushSecret(t, app, auditPath, out, logBody(t, srv.URL))
+	})
+
 	decideIdle := func(t *testing.T, decision string) {
 		t.Helper()
 		app, _, _ := newPushApp(t)
@@ -791,6 +953,77 @@ func assertNoPushSecret(t *testing.T, app *App, auditPath, toolOut, logs string)
 	if err := cmd.Run(); err == nil {
 		t.Fatal("token in the workspace mount")
 	}
+}
+
+func killPushClients() (int, []string) {
+	var seen []string
+	n := 0
+	for _, pid := range descendantPIDs(os.Getpid()) {
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		if err != nil {
+			continue
+		}
+		line := strconv.Itoa(pid) + " " + strings.ReplaceAll(string(b), "\x00", " ")
+		if len(seen) < 40 {
+			seen = append(seen, line)
+		}
+		if !strings.Contains(string(b), "push.sock") {
+			continue
+		}
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		n++
+	}
+	return n, seen
+}
+
+func descendantPIDs(root int) []int {
+	children := map[int][]int{}
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	for _, ent := range ents {
+		pid, err := strconv.Atoi(ent.Name())
+		if err != nil || pid <= 1 {
+			continue
+		}
+		ppid := procPPID(pid)
+		if ppid > 0 {
+			children[ppid] = append(children[ppid], pid)
+		}
+	}
+	var out []int
+	stack := append([]int{}, children[root]...)
+	seen := map[int]bool{root: true}
+	for len(stack) > 0 {
+		pid := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if pid <= 1 || seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		out = append(out, pid)
+		stack = append(stack, children[pid]...)
+	}
+	return out
+}
+
+func procPPID(pid int) int {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(line, "PPid:") {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "PPid:")))
+		if err != nil || n <= 0 {
+			return 0
+		}
+		return n
+	}
+	return 0
 }
 
 func readAudit(t *testing.T, path string) string {

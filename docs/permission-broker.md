@@ -473,7 +473,9 @@ when the bot is deleted or the daemon restarts, or when the ruleset
 changes. Approving a cancelled item is refused (HTTP 409). Identical asks
 collapse, including a repeat after a human deny. CLI permission cards are
 separate: they also stay pending until answered or the run is cancelled,
-and `prompt_timeout` only reminds.
+and `prompt_timeout` only reminds. An unanswered `AskUserQuestion` is the
+exception: at `prompt_timeout` it resolves as no answer, the tool is allowed
+to continue, and `updatedInput.answers` is an empty object.
 
 `git push` as a literal simple command still uses the existing push
 approval card. The broker does not rewrite git arguments. Risky git

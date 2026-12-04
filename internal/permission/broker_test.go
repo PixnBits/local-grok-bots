@@ -249,6 +249,60 @@ func TestPromptTimeoutRemindsAndStaysPending(t *testing.T) {
 	}
 }
 
+func TestPromptReminderPublishesOnce(t *testing.T) {
+	var mu sync.Mutex
+	var n int
+	b := New(Options{
+		UIPresent: func(string) bool { return true },
+		Publish: func(_, event string, _ any) {
+			if event != "permission_reminder" {
+				return
+			}
+			mu.Lock()
+			n++
+			mu.Unlock()
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan Outcome, 1)
+	go func() {
+		done <- b.Evaluate(ctx, policy.Permission{UIPrompts: true, PromptTimeout: 40 * time.Millisecond}, Request{
+			ID: "once", RunID: "run", BotID: "bot", Tool: "Bash",
+		})
+	}()
+	waitForPending(t, b, "once")
+	b.mu.Lock()
+	w := b.pending["once"]
+	b.mu.Unlock()
+	if w == nil {
+		t.Fatal("missing card")
+	}
+	b.remindOnce(w)
+	time.Sleep(120 * time.Millisecond)
+	b.remindOnce(w)
+	mu.Lock()
+	got := n
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("reminders %d", got)
+	}
+	if len(b.Pending("bot")) != 1 {
+		t.Fatal("card resolved")
+	}
+	if err := b.DecideFor("bot", "run", "once", AllowOnce); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case out := <-done:
+		if out.Decision != AllowOnce || out.Behavior != "allow" || out.Source != "ui" {
+			t.Fatalf("%+v", out)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("approve did not return")
+	}
+}
+
 func TestPersistCardOutlivesPromptTimeout(t *testing.T) {
 	b := New(Options{UIPresent: func(string) bool { return true }})
 	ctx, cancel := context.WithCancel(context.Background())

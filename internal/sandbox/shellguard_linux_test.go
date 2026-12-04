@@ -270,3 +270,147 @@ func TestTrimDeadRootPidfdSendsNothing(t *testing.T) {
 		t.Fatalf("push state %q %v", st, err)
 	}
 }
+
+func startLeader(t *testing.T) (root *exec.Cmd, child int) {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", "sleep 120 &\necho $!\nwait\n")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(stdout)
+	if !sc.Scan() {
+		t.Fatalf("leader output: %v", sc.Err())
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(sc.Text()))
+	if err != nil || n <= 1 {
+		t.Fatalf("leader pid %q", sc.Text())
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(n, syscall.SIGKILL)
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+	return cmd, n
+}
+
+func stillRunning(t *testing.T, pid int) {
+	t.Helper()
+	st, err := procState(pid)
+	if err != nil || st == "T" || st == "t" || st == "Z" || st == "X" {
+		t.Fatalf("pid %d state %q %v", pid, st, err)
+	}
+}
+
+func endedProc(t *testing.T, pid int) {
+	t.Helper()
+	st := waitState(t, pid, "dead")
+	if st == "R" || st == "S" || st == "D" || st == "T" || st == "t" {
+		t.Fatalf("pid %d state %q", pid, st)
+	}
+}
+
+func TestKillEndsJailTree(t *testing.T) {
+	root, child := startLeader(t)
+	outside := exec.Command("sleep", "120")
+	outside.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: root.Process.Pid}
+	if err := outside.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if outside.Process != nil {
+			_ = outside.Process.Kill()
+		}
+		_ = outside.Wait()
+	})
+	pgid, err := syscall.Getpgid(outside.Process.Pid)
+	if err != nil || pgid != root.Process.Pid {
+		t.Fatalf("pgid %d err %v root %d", pgid, err, root.Process.Pid)
+	}
+	if parentPID(child) != root.Process.Pid {
+		t.Fatalf("child parent %d root %d", parentPID(child), root.Process.Pid)
+	}
+	if parentPID(outside.Process.Pid) == root.Process.Pid {
+		t.Fatal("outside process is a child of the jail root")
+	}
+	g := &ShellGuard{}
+	defer g.Close()
+	g.noteJail(root.Process.Pid)
+	g.notePush(child)
+	g.Kill()
+	endedProc(t, child)
+	endedProc(t, root.Process.Pid)
+	stillRunning(t, outside.Process.Pid)
+}
+
+func TestKillNoopWhenRootUnusable(t *testing.T) {
+	victim := startSleep(t)
+	g := &ShellGuard{}
+	defer g.Close()
+	g.noteJail(victim.Process.Pid)
+	g.mu.Lock()
+	g.root = 1
+	g.mu.Unlock()
+	g.parentOf = func(pid int) int {
+		if pid == victim.Process.Pid {
+			return 1
+		}
+		return 0
+	}
+	g.childrenOf = func() map[int][]int {
+		return map[int][]int{1: {victim.Process.Pid}}
+	}
+	g.Kill()
+	stillRunning(t, victim.Process.Pid)
+}
+
+func TestKillNoopWhenRootPidfdDead(t *testing.T) {
+	t.Run("exited", func(t *testing.T) {
+		root := startSleep(t)
+		extra := startSleep(t)
+		g := &ShellGuard{}
+		defer g.Close()
+		g.noteJail(root.Process.Pid)
+		if err := root.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = root.Wait()
+		rootPID := root.Process.Pid
+		extraPID := extra.Process.Pid
+		g.parentOf = func(pid int) int {
+			if pid == extraPID {
+				return rootPID
+			}
+			return 1
+		}
+		g.childrenOf = func() map[int][]int {
+			return map[int][]int{rootPID: {extraPID}}
+		}
+		g.Kill()
+		stillRunning(t, extraPID)
+	})
+	t.Run("closed", func(t *testing.T) {
+		root := startSleep(t)
+		g := &ShellGuard{}
+		defer g.Close()
+		g.noteJail(root.Process.Pid)
+		g.mu.Lock()
+		fd := g.rootFD.n
+		if !g.rootFD.open {
+			g.mu.Unlock()
+			t.Fatal("root pidfd missing")
+		}
+		g.rootFD.open = false
+		g.rootFD.n = -1
+		g.mu.Unlock()
+		closePidfd(fd)
+		g.Kill()
+		stillRunning(t, root.Process.Pid)
+	})
+}
