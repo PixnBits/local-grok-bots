@@ -555,6 +555,9 @@ echo PUSH_DONE
 		if _, ok := card["deadline"]; ok {
 			t.Fatalf("deadline %#v", card["deadline"])
 		}
+		if card["pending_since"] == "" || card["created_at"] == "" {
+			t.Fatalf("age %#v", card)
+		}
 		time.Sleep(500 * time.Millisecond)
 		if len(app.perm.Pending(bot.ID)) != 1 {
 			t.Fatal("background card expired with the prompt timeout")
@@ -575,7 +578,7 @@ echo PUSH_DONE
 		assertNoPushSecret(t, app, auditPath, out+"\n"+log, logBody(t, srv.URL))
 	})
 
-	t.Run("foreground card has a deadline", func(t *testing.T) {
+	t.Run("foreground card stays pending", func(t *testing.T) {
 		app, evals, auditPath := newPushApp(t)
 		enableJobs(t, app)
 		app.editPol(func(p *policy.Policy) { p.OllamaShellTimeout = 2 * time.Minute })
@@ -600,8 +603,14 @@ echo PUSH_DONE
 					errc <- fmt.Errorf("persistent %#v", card["persistent"])
 					return
 				}
-				if _, ok := card["deadline"]; !ok {
-					errc <- fmt.Errorf("deadline missing %#v", card)
+				if _, ok := card["deadline"]; ok {
+					errc <- fmt.Errorf("deadline %#v", card["deadline"])
+					return
+				}
+				since, _ := card["pending_since"].(string)
+				created, _ := card["created_at"].(string)
+				if since == "" || created == "" {
+					errc <- fmt.Errorf("age %#v", card)
 					return
 				}
 				runID, _ := card["run_id"].(string)

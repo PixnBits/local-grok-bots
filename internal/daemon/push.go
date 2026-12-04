@@ -159,7 +159,8 @@ func (a *App) handleGitPush(pctx, parent context.Context, bot store.Bot, gate *g
 		}
 		cancel = func() {}
 	} else {
-		ectx, cancel = context.WithTimeout(parent, turnPol.EffectivePromptTimeout())
+		// prompt_timeout reminds. It must not cancel a foreground card.
+		ectx, cancel = context.WithCancel(parent)
 	}
 	defer cancel()
 	stop := context.AfterFunc(pctx, cancel)

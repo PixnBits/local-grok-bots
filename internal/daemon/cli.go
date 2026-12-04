@@ -234,10 +234,12 @@ func (a *App) executeCLI(ctx context.Context, bot store.Bot, runID string) {
 		spec.MCPConfig = cfgPath
 		spec.PermissionTool = permissionToolName
 		eventTransport = policy.TransportMCP
-		// The permission tool call blocks until the user answers. Claude's
-		// MCP client must not give up before the daemon's prompt timeout.
+		// The permission tool call blocks until the user answers or the turn
+		// ends. prompt_timeout only reminds. Claude's MCP client must not
+		// close the call at that interval, or the request context would
+		// cancel the card. Bound the client by the turn timeout.
 		if iso != nil {
-			ms := (turnPol.EffectivePromptTimeout() + time.Minute).Milliseconds()
+			ms := (turnPol.EffectiveTurnTimeout() + time.Minute).Milliseconds()
 			iso.Env = append(iso.Env, fmt.Sprintf("MCP_TOOL_TIMEOUT=%d", ms))
 		}
 	default:

@@ -159,6 +159,22 @@ func (g *ShellGuard) Trim() bool {
 	return signalled
 }
 
+// Kill ends the jail process group. The push handler keeps its own context:
+// a shell cap must stop the command without cancelling that handler.
+func (g *ShellGuard) Kill() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	root := g.root
+	g.mu.Unlock()
+	if root <= 1 {
+		return
+	}
+	_ = unix.Kill(-root, unix.SIGKILL)
+	_ = unix.Kill(root, unix.SIGKILL)
+}
+
 func signalDescendant(pid int, sig unix.Signal, root, rootFD int, rootOK bool, parentOf func(int) int, refuse func(int, string)) bool {
 	fd, err := openPidfd(pid)
 	if err != nil {

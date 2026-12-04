@@ -30,30 +30,32 @@ func TestUserAllowAutoAllowsOnlyLowRisk(t *testing.T) {
 		t.Fatalf("audit %#v", audited)
 	}
 
+	asked := pol
+	asked.UIPrompts = false
 	gitRules := []UserRule{{ID: "git", Effect: "allow", Pattern: "Bash(git status*)"}}
-	gitCall := b.Evaluate(context.Background(), pol, Request{
+	gitCall := b.Evaluate(context.Background(), asked, Request{
 		ID: "1b", RunID: "run", BotID: "bot", Tool: "Bash", Workspace: ws, UserRules: gitRules,
 		Args: map[string]any{"command": "git status"},
 	})
 	if gitCall.Source == "user" || gitCall.Decision == Allow {
 		t.Fatalf("git status auto-allowed: %+v", gitCall)
 	}
-	if gitCall.Source != "timeout" {
+	if gitCall.Source != "no_ui" || gitCall.Decision != Deny {
 		t.Fatalf("git status was not asked: %+v", gitCall)
 	}
 
-	bad := b.Evaluate(context.Background(), pol, Request{
+	bad := b.Evaluate(context.Background(), asked, Request{
 		ID: "2", RunID: "run", BotID: "bot", Tool: "Bash", Workspace: ws, UserRules: rules,
 		Args: map[string]any{"command": "pwd; rm -rf /tmp/x"},
 	})
 	if bad.Source == "user" || bad.Decision == Allow {
 		t.Fatalf("composed command auto-allowed: %+v", bad)
 	}
-	if bad.Source != "timeout" {
+	if bad.Source != "no_ui" || bad.Decision != Deny {
 		t.Fatalf("composed command was not asked: %+v", bad)
 	}
 
-	write := b.Evaluate(context.Background(), pol, Request{
+	write := b.Evaluate(context.Background(), asked, Request{
 		ID: "3", RunID: "run", BotID: "bot", Tool: "Bash", Workspace: ws, UserRules: rules,
 		Args: map[string]any{"command": "git push origin"},
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,9 +74,10 @@ func TestEvaluateOrder(t *testing.T) {
 		push.Args = map[string]any{"command": "git push origin"}
 		pol := bypass
 		pol.Allow = append(pol.Allow, "Bash(git push*)")
-		pol.PromptTimeout = 20 * time.Millisecond
-		out := b.Evaluate(context.Background(), pol, push)
-		if out.Decision != Deny || out.Source != "timeout" || out.Rule != "Bash(git push*)" || out.Behavior != "deny" {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		out := b.Evaluate(ctx, pol, push)
+		if out.Decision != Deny || out.Source != "cancel" || out.Rule != "Bash(git push*)" || out.Behavior != "deny" {
 			t.Fatalf("ask fell through to allow: %+v", out)
 		}
 	})
@@ -111,8 +113,10 @@ func TestEvaluateOrder(t *testing.T) {
 	t.Run("canUseTool is last", func(t *testing.T) {
 		b := New(Options{UIPresent: func(string) bool { return false }})
 		pol := policy.Permission{Mode: "default", Allow: []string{"Read"}, UIPrompts: true, PromptTimeout: 20 * time.Millisecond}
-		out := b.Evaluate(context.Background(), pol, req)
-		if out.Decision != Deny || out.Source != "timeout" || out.Behavior != "deny" {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		out := b.Evaluate(ctx, pol, req)
+		if out.Decision != Deny || out.Source != "cancel" || out.Behavior != "deny" {
 			t.Fatalf("%+v", out)
 		}
 	})
@@ -142,8 +146,11 @@ func TestNoPageStaysPending(t *testing.T) {
 		list = b.Pending("bot")
 		time.Sleep(5 * time.Millisecond)
 	}
-	if len(list) != 1 || list[0]["tool"] != "Bash" || list[0]["run_id"] != "run" || list[0]["deadline"] == "" {
+	if len(list) != 1 || list[0]["tool"] != "Bash" || list[0]["run_id"] != "run" || list[0]["pending_since"] == "" || list[0]["created_at"] == "" {
 		t.Fatalf("pending %v", list)
+	}
+	if _, ok := list[0]["deadline"]; ok {
+		t.Fatalf("deadline %#v", list[0]["deadline"])
 	}
 	if len(b.Pending("other")) != 0 || b.PendingCounts()["bot"] != 1 {
 		t.Fatalf("counts %v", b.PendingCounts())
@@ -179,20 +186,66 @@ func TestNoPageStaysPending(t *testing.T) {
 	}
 }
 
-func TestTimeoutDenies(t *testing.T) {
-	b := New(Options{UIPresent: func(string) bool { return true }})
-	start := time.Now()
-	out := b.Evaluate(context.Background(), policy.Permission{UIPrompts: true, PromptTimeout: 40 * time.Millisecond}, Request{
-		RunID: "run", BotID: "bot", Tool: "Bash",
+func TestPromptTimeoutRemindsAndStaysPending(t *testing.T) {
+	var mu sync.Mutex
+	var reminders []map[string]any
+	var decisions int
+	b := New(Options{
+		UIPresent: func(string) bool { return true },
+		Publish: func(_, event string, payload any) {
+			m, _ := payload.(map[string]any)
+			mu.Lock()
+			defer mu.Unlock()
+			switch event {
+			case "permission_reminder":
+				reminders = append(reminders, m)
+			case "permission_decision":
+				decisions++
+			}
+		},
 	})
-	if out.Source != "timeout" || out.Decision != Deny || out.Message == "" {
-		t.Fatalf("%+v", out)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan Outcome, 1)
+	go func() {
+		done <- b.Evaluate(ctx, policy.Permission{UIPrompts: true, PromptTimeout: 40 * time.Millisecond}, Request{
+			ID: "stay", RunID: "run", BotID: "bot", Tool: "Bash",
+		})
+	}()
+	waitForPending(t, b, "stay")
+	time.Sleep(120 * time.Millisecond)
+	if len(b.Pending("bot")) != 1 {
+		t.Fatal("card denied on prompt timeout")
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatalf("timeout took %s", time.Since(start))
+	mu.Lock()
+	n := len(reminders)
+	first := reminders
+	mu.Unlock()
+	if n != 1 || first[0]["id"] != "stay" || first[0]["run_id"] != "run" || first[0]["bot_id"] != "bot" || first[0]["pending_since"] == "" {
+		t.Fatalf("reminder %#v", first)
 	}
-	if err := b.DecideFor("bot", "run", out.ID, Deny); !errors.Is(err, ErrDecided) {
-		t.Fatalf("deciding a finished request: %v", err)
+	time.Sleep(80 * time.Millisecond)
+	mu.Lock()
+	n = len(reminders)
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("spam reminders %d", n)
+	}
+	if err := b.DecideFor("bot", "run", "stay", AllowOnce); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case out := <-done:
+		if out.Decision != AllowOnce || out.Behavior != "allow" || out.Source != "ui" {
+			t.Fatalf("%+v", out)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("late approve did not return")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if decisions != 1 {
+		t.Fatalf("decisions %d", decisions)
 	}
 }
 
@@ -216,6 +269,9 @@ func TestPersistCardOutlivesPromptTimeout(t *testing.T) {
 			if _, ok := item["deadline"]; ok {
 				t.Errorf("deadline %#v", item["deadline"])
 			}
+			if item["pending_since"] == "" || item["created_at"] == "" {
+				t.Errorf("age %#v", item)
+			}
 			id, _ = item["id"].(string)
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -237,6 +293,87 @@ func TestPersistCardOutlivesPromptTimeout(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("evaluate did not return")
+	}
+}
+
+func TestLateAnswerVsCancel(t *testing.T) {
+	for i := 0; i < 40; i++ {
+		id := fmt.Sprintf("race-%d", i)
+		b := New(Options{UIPresent: func(string) bool { return true }})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan Outcome, 1)
+		go func() {
+			done <- b.Evaluate(ctx, policy.Permission{UIPrompts: true, PromptTimeout: time.Minute}, Request{
+				ID: id, RunID: "run", BotID: "bot", Tool: "Bash",
+			})
+		}()
+		waitForPending(t, b, id)
+		var wg sync.WaitGroup
+		var decideErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			decideErr = b.DecideFor("bot", "run", id, AllowOnce)
+		}()
+		go func() {
+			defer wg.Done()
+			cancel()
+		}()
+		wg.Wait()
+		var out Outcome
+		select {
+		case out = <-done:
+		case <-time.After(2 * time.Second):
+			cancel()
+			t.Fatalf("evaluate did not return on %s", id)
+		}
+		cancel()
+		if len(b.Pending("")) != 0 {
+			t.Fatalf("still pending after %s", id)
+		}
+		allowed := out.Decision == AllowOnce && out.Source == "ui" && out.Behavior == "allow"
+		cancelled := out.Decision == Deny && out.Source == "cancel" && out.Behavior == "deny"
+		if !allowed && !cancelled {
+			t.Fatalf("%s %+v", id, out)
+		}
+		if allowed && decideErr != nil {
+			t.Fatalf("%s decide %v", id, decideErr)
+		}
+		if cancelled && decideErr != nil && !errors.Is(decideErr, ErrDecided) {
+			t.Fatalf("%s decide %v out %+v", id, decideErr, out)
+		}
+		if err := b.DecideFor("bot", "run", id, Deny); !errors.Is(err, ErrDecided) {
+			t.Fatalf("%s second %v", id, err)
+		}
+	}
+}
+
+func TestPendingOrdersByPendingSince(t *testing.T) {
+	var mu sync.Mutex
+	n := 0
+	b := New(Options{Now: func() time.Time {
+		mu.Lock()
+		n++
+		step := n
+		mu.Unlock()
+		return time.Date(2026, 1, 2, 0, 0, step, 0, time.UTC)
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	start := func(id, tool string) {
+		t.Helper()
+		go func() {
+			b.Evaluate(ctx, policy.Permission{UIPrompts: true, PromptTimeout: time.Minute}, Request{
+				ID: id, RunID: "run", BotID: "bot", Tool: tool,
+			})
+		}()
+		waitForPending(t, b, id)
+	}
+	start("b", "Bash")
+	start("a", "Read")
+	list := b.Pending("bot")
+	if len(list) != 2 || list[0]["id"] != "b" || list[1]["id"] != "a" {
+		t.Fatalf("order %#v", []any{list[0]["id"], list[1]["id"], list[0]["pending_since"], list[1]["pending_since"]})
 	}
 }
 
