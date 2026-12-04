@@ -122,6 +122,9 @@ func TestGolden_ReadonlyStillAsks(t *testing.T) {
 		"{ cat /work/x; }",
 		"echo `id`",
 		"cat /work/.env",
+		"cat /work/.env | tr a b",
+		"cat /work/.env | nl",
+		"cat /work/ca.pem | nl",
 		"cat /work/ca.pem",
 		"cat /work/policy.toml",
 		"cat " + filepath.Join(other, "x"),
@@ -230,25 +233,126 @@ func readonlyPlantedEngine(t *testing.T, body string) (*Engine, string) {
 	return e, ws
 }
 
-func TestGolden_ReadonlyGitLogDiffShowAsks(t *testing.T) {
-	// Clean workspace: no planted git config, same shape as the status allow.
-	// log, diff, and show stay out of the auto-allow set, including the
-	// form that passes --no-pager, --no-ext-diff, and --no-textconv.
-	cmds := []string{
+func TestGolden_ReadonlyGitLogDiffShow(t *testing.T) {
+	// Clean workspace: no planted git config. log, diff, and show follow
+	// the ceiling shapes. A bare diff or show asks. A planted pager,
+	// external diff, textconv, or fsmonitor is covered separately.
+	allow := []string{
 		"git log",
-		"git log --patch",
+		"git log --oneline",
+		"git log --stat",
+		"git diff --stat",
+		"git diff --name-only",
+		"git diff --name-status",
+		"git diff --numstat",
+		"git diff --shortstat",
+		"git show --stat",
+		"git show --stat HEAD",
+		"git show --name-only HEAD",
+		"git show --name-status HEAD",
+		"git show --no-patch HEAD",
+		"git show -s HEAD",
+		"git --no-pager log --oneline",
+		"git --no-pager log --no-ext-diff --no-textconv",
+		"cd /work/repo && git log",
+		"git -C /work/repo log --oneline",
+	}
+	ask := []string{
 		"git diff",
 		"git show",
-		"cd /work/repo && git log",
+		"git show HEAD",
+		"git log --patch",
+		"git log -p",
+		"git diff --patch",
 		"cd /work/repo && git diff",
 		"cd /work/repo && git show",
-		"git --no-pager log --no-ext-diff --no-textconv",
 		"git --no-pager diff --no-ext-diff --no-textconv",
 		"git --no-pager show --no-ext-diff --no-textconv",
+		"git log --ext-diff",
+		"git diff --textconv",
+		"git log --output=/tmp/x",
+		"git -c core.pager=cat log",
+		"git log -O order",
+		"git -C /etc log --oneline",
+		"git diff --stat /etc/passwd",
+		"git show --stat HEAD:.env",
 	}
-	for _, cmd := range cmds {
+	t.Run("allow", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		for _, cmd := range allow {
+			t.Run(cmd, func(t *testing.T) {
+				wantReadonlyAllow(t, e, ws, cmd)
+			})
+		}
+	})
+	t.Run("ask", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		for _, cmd := range ask {
+			t.Run(cmd, func(t *testing.T) {
+				wantReadonlyAsk(t, e, ws, cmd)
+			})
+		}
+	})
+}
+
+func TestGolden_ReadonlySedAndFilters(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
+	allow := []string{
+		"sed -n '1,20p' /work/x",
+		"sed -n -e '1,$p' f",
+		"sed -n --expression 1p /work/x",
+		"sed -n --expression=1p /work/f",
+		"cat /work/x | sed -n 1p",
+		"cat /work/x | tr a-z A-Z",
+		"cat /work/x | tr -d x",
+		"cat /work/x | nl",
+		"cat /work/x | column -t",
+		"cat /work/x | basename",
+		"cat /work/x | dirname",
+		"cat /work/x | tac",
+		"cat /work/x | rev",
+		"cat /work/x | paste",
+		"cat /work/x | fold -s -w 80",
+		"cat /work/x | expand",
+		"cat /work/x | cat -n",
+		"cat -n /work/x",
+	}
+	for _, cmd := range allow {
 		t.Run(cmd, func(t *testing.T) {
-			e, ws := readonlyEngine(t, true)
+			wantReadonlyAllow(t, e, ws, cmd)
+		})
+	}
+	outside := t.TempDir()
+	ask := []string{
+		"sed -i 's/a/b/' /work/x",
+		"sed -n 's/a/b/' /work/x",
+		"sed -n -e 1p -e 2p /work/x",
+		"sed -n -f script /work/x",
+		"sed --debug -n 1p /work/x",
+		"sed -n '1w /tmp/out' /work/x",
+		"sed -n '1e' /work/x",
+		"sed -n '1r /etc/passwd' /work/x",
+		"sed -E -n 1p /work/x",
+		"sed -n 1p /work/x /work/f",
+		"sed -n 1p /etc/passwd",
+		"sed -n 1p " + filepath.Join(outside, "x"),
+		"sed 1p -n /work/x",
+		"cat /work/x | tr a b c",
+		"cat /work/x | basename /etc/passwd",
+		"cat /work/x | dirname /etc/passwd",
+		"cat /work/x | nl /etc/passwd",
+		"cat /work/x | column /etc/passwd",
+		"cat /work/x | tac /etc/passwd",
+		"cat /work/x | rev /etc/passwd",
+		"cat /work/x | paste /etc/passwd",
+		"cat /work/x | fold /etc/passwd",
+		"cat /work/x | expand /etc/passwd",
+		"cat /work/x | cat -n /etc/passwd",
+		"cat /work/x | cat",
+	}
+	for _, cmd := range ask {
+		t.Run("ask "+cmd, func(t *testing.T) {
 			wantReadonlyAsk(t, e, ws, cmd)
 		})
 	}

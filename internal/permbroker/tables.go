@@ -2,6 +2,7 @@ package permbroker
 
 import (
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -229,6 +230,45 @@ func gitTable() map[string]gitCmd {
 		"config":    {level: LevelCritical, critical: true, hard: true},
 		"remote":    {level: LevelCritical, critical: true, hard: true},
 	}
+}
+
+// gitTableStateChange reports a git argv whose table row writes or is hard.
+// A nested stash row uses that subcommand. An unknown command is false.
+// A failed split still uses the recovered subcommand.
+func gitTableStateChange(argv []string) bool {
+	if len(argv) == 0 || baseName(argv[0]) != "git" {
+		return false
+	}
+	sub, rest, ok := splitGit(argv)
+	if !ok {
+		sub = recoverGitSub(argv)
+		rest = nil
+	}
+	if sub == "" {
+		return false
+	}
+	cmd, known := gitTable()[sub]
+	if !known {
+		return false
+	}
+	if ok && len(cmd.sub) > 0 && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		if nested, found := cmd.sub[rest[0]]; found {
+			cmd = nested
+		}
+	}
+	return cmd.write || cmd.hard
+}
+
+func gitInspectedStateChange(in inspected) bool {
+	if gitTableStateChange(in.Argv) {
+		return true
+	}
+	for _, p := range in.Parts {
+		if gitTableStateChange(p.Argv) {
+			return true
+		}
+	}
+	return false
 }
 
 func gitSubcommand(argv []string) string {
@@ -462,9 +502,123 @@ func filterArgv(argv []string) bool {
 		return grepFlagsOK(rest)
 	case "jq":
 		return jqFlagsOK(rest)
+	case "sed":
+		_, hasFile, ok := sedPrintShape(argv)
+		return ok && !hasFile
+	case "tr":
+		return trFilterOK(rest)
+	case "nl":
+		return filterNoFiles(rest, "", "-b --body-numbering -d --section-delimiter -f --footer-numbering -h --header-numbering -i --line-increment -l --join-blank-lines -n --number-format -s --number-separator -v --starting-line-number -w --number-width")
+	case "column":
+		return filterNoFiles(rest, "-t --table -x --fillrows", "-c --output-width -s --separator -o --output-separator -N --table-columns -W --table-wrap -R --table-right")
+	case "basename":
+		return filterNoFiles(rest, "-a --multiple -z --zero", "-s --suffix")
+	case "dirname":
+		return filterNoFiles(rest, "-z --zero", "")
+	case "tac":
+		return filterNoFiles(rest, "-b --before -r --regex", "-s --separator")
+	case "rev":
+		return filterNoFiles(rest, "", "")
+	case "paste":
+		return filterNoFiles(rest, "-s --serial -z --zero-terminated", "-d --delimiters")
+	case "fold":
+		return filterNoFiles(rest, "-b --bytes -s --spaces", "-w --width")
+	case "expand":
+		return filterNoFiles(rest, "-i --initial", "-t --tabs")
+	case "cat":
+		return len(rest) == 1 && (rest[0] == "-n" || rest[0] == "--number")
 	default:
 		return false
 	}
+}
+
+func filterNoFiles(rest []string, bools, vals string) bool {
+	pos, ok := fs(bools, vals).ok(rest)
+	return ok && len(pos) == 0
+}
+
+func trFilterOK(rest []string) bool {
+	pos, ok := fs("-c -d -s -t -C --complement --delete --squeeze-repeats --truncate-set1", "").ok(rest)
+	return ok && len(pos) >= 1 && len(pos) <= 2
+}
+
+// sedPrintScriptRe is one print address. It is the only sed script the
+// read-only set accepts.
+var sedPrintScriptRe = regexp.MustCompile(`^\$?[0-9,$]+p$`)
+
+// sedPrintShape is print-only sed: one -n and one print script, also via
+// -e or --expression, and at most one file. Any other flag or script is
+// refused. Flags after the first positional are refused.
+func sedPrintShape(argv []string) (file string, hasFile, ok bool) {
+	if len(argv) == 0 || baseName(argv[0]) != "sed" {
+		return "", false, false
+	}
+	sawN := false
+	scripts := 0
+	files := 0
+	var script string
+	sawPos := false
+	args := argv[1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			for _, word := range args[i+1:] {
+				if scripts == 0 {
+					script = word
+					scripts++
+					sawPos = true
+					continue
+				}
+				file = word
+				files++
+				hasFile = true
+			}
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			if sawPos {
+				return "", false, false
+			}
+			name, val, has := splitFlag(a)
+			switch name {
+			case "-n":
+				if has || sawN {
+					return "", false, false
+				}
+				sawN = true
+			case "-e", "--expression":
+				if !has {
+					i++
+					if i >= len(args) {
+						return "", false, false
+					}
+					val = args[i]
+				}
+				script = val
+				scripts++
+			default:
+				return "", false, false
+			}
+			continue
+		}
+		if scripts == 0 {
+			script = a
+			scripts++
+			sawPos = true
+			continue
+		}
+		file = a
+		files++
+		hasFile = true
+		sawPos = true
+	}
+	if !sawN || scripts != 1 || files > 1 || !sedPrintScriptRe.MatchString(script) {
+		return "", false, false
+	}
+	if hasFile && (file == "" || file == "-") {
+		return "", false, false
+	}
+	return file, hasFile, true
 }
 
 func headTailOK(rest []string) bool {

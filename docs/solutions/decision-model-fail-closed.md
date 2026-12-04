@@ -20,8 +20,9 @@ that fell through would allow `cat /work/x` whenever
 `model_may_allow` is stored only from managed policy. A local `true` is
 a warning and stays false. A model `allow` is still an ask unless that
 flag is on and `autoAllowOK` is true. A single command also needs
-`commandMayAllow`. That keeps a critical, non-literal, ineligible, or
-git-risk call as an ask. A failed audit write on that allow is a deny
+`commandMayAllow`. That keeps a critical, non-literal, ineligible,
+git-risk, or git-write call as an ask. A git table row that writes or
+is hard is a git-write call. A failed audit write on that allow is a deny
 with actor `fail-closed`. Do not call `finish` after a successful
 audit: `finish` writes a second row.
 
@@ -38,10 +39,10 @@ including a deny with no reason code, becomes an ask. `ModelDecision`
 stays the raw verdict. `ModelDowngrade` records `deny->ask: reason_code=...`
 or `deny->ask: static read-only`. A compound deny is already an ask.
 An allow still needs `model_may_allow` and `modelAllowOK`. Closed
-replies stay ask. `git add` and the other index writes are not in the
-read-only set; with `model_may_allow` off they ask, and with it on a
-model allow of `git add -A` stands because the command is medium,
-eligible, and literal.
+replies stay ask. A git command whose table row writes or is hard stays
+an ask when the model says allow, including when `model_may_allow` is
+on. That covers index changes and work-tree changes. A read-only git
+row uses the same allow checks as any other read.
 
 ## The call
 

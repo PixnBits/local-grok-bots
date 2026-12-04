@@ -143,11 +143,13 @@ func gitReadonlyArgv(argv []string, cwd, workspace string) bool {
 	if !ok {
 		return false
 	}
-	// Only status. log, diff, and show can still start a pager, a
-	// textconv, diff.external, or fsmonitor when those flags are
-	// optional. The shared git tables reject -c, so this file cannot
-	// force core.fsmonitor off.
+	// log, diff, and show use the ceiling shapes. The sandbox git wrap
+	// already clears pager, external diff, textconv, and fsmonitor for
+	// those subcommands when it runs the command. A -C path still has
+	// to stay inside the workspace. status keeps the table below.
 	switch sub {
+	case "log", "diff", "show":
+		return gitReadonlyContent(argv, cwd, workspace)
 	case "status":
 	default:
 		return false
@@ -170,6 +172,20 @@ func gitReadonlyArgv(argv []string, cwd, workspace string) bool {
 	return true
 }
 
+// gitReadonlyContent is ceilingGitPermit for log, diff, and show, plus
+// the workspace check for each -C directory.
+func gitReadonlyContent(argv []string, cwd, workspace string) bool {
+	if !ceilingGitPermit(argv, cwd, workspace) {
+		return false
+	}
+	for _, p := range gitDashC(argv) {
+		if readonlyPathRefused(p) || !resolvesInside(p, cwd, workspace) {
+			return false
+		}
+	}
+	return true
+}
+
 // classifyReadFile classifies file-arg reads. A stdin-only filter that
 // already passes filterArgv is left to that path. A bad flag is low and
 // hard. A workspace path alone is not hard when it stays inside.
@@ -179,11 +195,11 @@ func classifyReadFile(argv []string, cwd, workspace string) (argvClass, bool) {
 	}
 	base := baseName(argv[0])
 	switch base {
-	case "cat", "ls", "rg", "find", "head", "tail", "wc", "grep":
+	case "cat", "ls", "rg", "find", "head", "tail", "wc", "grep", "sed":
 	default:
 		return argvClass{}, false
 	}
-	if (base == "head" || base == "tail" || base == "wc" || base == "grep") && filterArgv(argv) {
+	if filterArgv(argv) && (base == "head" || base == "tail" || base == "wc" || base == "grep" || base == "sed") {
 		return argvClass{}, false
 	}
 	paths, why, ok := readFileShape(argv)
@@ -334,6 +350,16 @@ func readFileShape(argv []string) (paths []string, why string, ok bool) {
 	base := baseName(argv[0])
 	if base == "find" {
 		return findFileShape(argv)
+	}
+	if base == "sed" {
+		file, hasFile, ok := sedPrintShape(argv)
+		if !ok {
+			return nil, "flag", false
+		}
+		if !hasFile {
+			return nil, "", false
+		}
+		return []string{file}, "", true
 	}
 	table := readOptTable(base)
 	if table == nil {
