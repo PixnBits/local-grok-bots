@@ -249,33 +249,76 @@ func TestNeedInfoNoWorkspaceAsks(t *testing.T) {
 	}
 }
 
-// SOFT-3: on the hook path the decision stage finishes inside the socket
-// deadline and a slow model asks, not deny-by-deadline.
-func TestDecisionHookOriginBoundedAsk(t *testing.T) {
-	s := newScriptServer(t, false, 5*time.Second, r1Allow)
+func TestDeciderTimeoutOrder(t *testing.T) {
+	if DecisionDefaultTimeout != 12*time.Second || DecisionMaxTimeout != 15*time.Second || DecisionManagedMaxTimeout != 60*time.Second {
+		t.Fatalf("tiers default %s local %s managed %s", DecisionDefaultTimeout, DecisionMaxTimeout, DecisionManagedMaxTimeout)
+	}
+	if HookDecisionBudget != 12*time.Second || evaluateTimeout != 15*time.Second {
+		t.Fatalf("hook %s socket %s", HookDecisionBudget, evaluateTimeout)
+	}
+	// Shortest first: hook budget, socket evaluate. The hook process
+	// deadline is 18s and the CLI settings timeout is 30s.
+	if HookDecisionBudget >= evaluateTimeout || DecisionDefaultTimeout > DecisionMaxTimeout {
+		t.Fatalf("order budget %s evaluate %s default %s cap %s", HookDecisionBudget, evaluateTimeout, DecisionDefaultTimeout, DecisionMaxTimeout)
+	}
+}
+
+// A model that sleeps 3s finishes at the default hook budget. The
+// result is the model's, not a timeout ask.
+func TestDecisionSlowModelFinishesAtDefault(t *testing.T) {
+	if HookDecisionBudget < 3*time.Second || DecisionDefaultTimeout < 3*time.Second {
+		t.Fatalf("default budget %s is under 3s", HookDecisionBudget)
+	}
+	s := newScriptServer(t, true, 3*time.Second, `{"verdict":"deny","reason_code":"unsafe"}`)
 	dm := s.model(t, 30*time.Second)
-	dm.LoadTimeout = 60 * time.Second
 	e := testEngine(t)
-	e.SetDecisionModel(dm, true)
+	e.SetDecisionModel(dm, false)
 	req := bashReq("bot", "sess", "task", "/work", "git status")
 	req.Origin = OriginHook
 	ctx, cancel := context.WithTimeout(context.Background(), evaluateTimeout)
 	defer cancel()
 	start := time.Now()
 	d := e.Evaluate(ctx, req)
-	if el := time.Since(start); el >= evaluateTimeout {
-		t.Fatalf("hook evaluate ran into the socket deadline: %s", el)
+	el := time.Since(start)
+	if el >= HookDecisionBudget || el < 2*time.Second {
+		t.Fatalf("3s model took %s; default budget %s", el, HookDecisionBudget)
 	}
-	if HookDecisionBudget <= 0 || HookDecisionBudget >= evaluateTimeout {
-		t.Fatalf("hook budget %s", HookDecisionBudget)
+	if d.Verdict == VerdictAllow {
+		t.Fatalf("model deny was an allow: %+v", d)
 	}
-	// On the hook path an ask is delivered as a pending approval: deny
-	// on the wire with a pending id. A socket-deadline deny has none.
-	if d.Verdict == VerdictAllow || d.PendingID == "" {
+	if got := lastPermAudit(t, e).ModelDecision; got == "timeout" || got == "" {
+		t.Fatalf("model decision %q", got)
+	}
+}
+
+// SOFT-3: on the hook path a model that sleeps past the budget asks,
+// with a pending id. It does not allow and it is not a plain deny.
+func TestDecisionHookOriginBoundedAsk(t *testing.T) {
+	const budget = 40 * time.Millisecond
+	s := newScriptServer(t, false, time.Second, r1Allow)
+	dm := s.model(t, 30*time.Second)
+	dm.LoadTimeout = 60 * time.Second
+	e := testEngine(t)
+	e.SetHookBudget(budget)
+	e.SetDecisionModel(dm, true)
+	req := bashReq("bot", "sess", "task", "/work", "git status")
+	req.Origin = OriginHook
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	d := e.Evaluate(ctx, req)
+	el := time.Since(start)
+	if el >= time.Second || el < budget/2 {
+		t.Fatalf("hook evaluate took %s", el)
+	}
+	if d.Verdict == VerdictAllow || d.PendingID == "" || d.Reason == "denied" || !strings.Contains(d.Reason, "pending approval "+d.PendingID) {
 		t.Fatalf("slow model on hook path must ask (pending approval): %+v", d)
 	}
 	if got := lastPermAudit(t, e).ModelDecision; got != "timeout" {
 		t.Fatalf("model decision %q, want timeout", got)
+	}
+	if len(e.ListPending()) != 1 {
+		t.Fatalf("pending %d", len(e.ListPending()))
 	}
 }
 

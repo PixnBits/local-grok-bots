@@ -103,8 +103,12 @@ func claudeSettingsJSON(o IsolationOptions) ([]byte, error) {
 					"matcher": "*",
 					"hooks": []any{
 						map[string]any{
-							"type":            "command",
-							"command":         cmd,
+							"type":    "command",
+							"command": cmd,
+							// 30s stays above the hook process deadline
+							// (18s) with margin. Order: decision budget
+							// 12s, socket evaluate 15s, hook deadline
+							// 18s, this settings timeout.
 							"timeout":         30,
 							"onFailure":       "block",
 							"continueOnBlock": true,

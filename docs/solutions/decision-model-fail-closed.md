@@ -25,8 +25,10 @@ git-risk call as an ask. A failed audit write on that allow is a deny
 with actor `fail-closed`. Do not call `finish` after a successful
 audit: `finish` writes a second row.
 
-A model timeout uses a child context. The parent cancel stays the
-existing fail-closed deny. The child deadline is an ask.
+A model timeout uses a child context. That child deadline is an ask
+with a pending id. On the socket path the parent deadline is the same
+kind of ask when no result is stored yet. A native cancel, with no
+socket gate, stays a fail-closed deny.
 
 ## What a deny is
 
@@ -159,24 +161,30 @@ startup. `Decide` also refuses to send an out-of-range shape: the call
 is an ask, reason `options`, and no HTTP. A zero `num_ctx` next to a
 set seed is explicit and bad. Do not send a chat body with no `num_ctx`.
 
-`timeout` in a local file is at most `DecisionMaxTimeout` (2s). That is
-also the enabled-and-unset default. Managed policy may set `timeout`
-up to `DecisionManagedMaxTimeout` (60s). `timeout_cap` is managed-only
-and can only lower the result. A value such as `1h` is clamped, not
-rejected. A cap above 2s does not raise a local timeout. A bad timeout
-string such as `soon` stays a soft load warning. A bad `timeout_cap`
-does not. `load_timeout` is managed-only. The 30s default is filled
-only when the managed file has a `decision_model` section, and a set
-value is at most 120s. A local-only config stays at 0, so there is no
-cold-load wait. It is the deadline for one `/api/chat` call on the
-native path when the model is not already loaded. A probe error keeps
-the normal timeout. A zero, negative, or unparseable `load_timeout` is
-`ErrDecisionConfig`. On the hook path the whole decision stage is
-bounded at 1.5s (`HookDecisionBudget`), with no `/api/ps` probe and no
-load wait. A timeout there asks before the socket's 2s deadline.
-That ask has a pending id. The socket still replies deny to the hook,
-with the pending reason. Timeouts above that budget apply only on the
-native path.
+`timeout` in a local file is at most `DecisionMaxTimeout` (15s). The
+enabled-and-unset default is `DecisionDefaultTimeout` (12s). Managed
+policy may set `timeout` up to `DecisionManagedMaxTimeout` (60s).
+`timeout_cap` is managed-only and can only lower the result. A value
+such as `1h` is clamped, not rejected. A cap above 15s does not raise
+a local timeout. A bad timeout string such as `soon` stays a soft load
+warning. A bad `timeout_cap` does not. `load_timeout` is managed-only.
+The 30s default is filled only when the managed file has a
+`decision_model` section, and a set value is at most 120s. A
+local-only config stays at 0, so there is no cold-load wait. It is the
+deadline for one `/api/chat` call on the native path when the model is
+not already loaded. A probe error keeps the normal timeout. A zero,
+negative, or unparseable `load_timeout` is `ErrDecisionConfig`. On the
+hook path the whole decision stage is bounded at 12s
+(`HookDecisionBudget`), with no `/api/ps` probe and no load wait. A
+timeout there asks before the socket's 15s deadline. That ask has a
+pending id. The socket replies to the hook with the pending reason. If
+the socket deadline wins before a result is stored, the reply is the
+same kind of ask, and a once-token taken for the call is put back. If
+the hook process gives up with no pending id, the refusal says it
+timed out awaiting a decision and the user can approve or retry.
+Deadlines, shortest first: hook decision budget 12s, socket evaluate
+15s, hook process deadline 18s, CLI settings timeout 30s. Timeouts
+above that budget apply only on the native path.
 
 A reply longer than 8 KiB is an ask. Read 8 KiB plus one byte. If the
 extra byte is present, close the result (`oversize`) and do not parse.

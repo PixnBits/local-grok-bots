@@ -149,13 +149,18 @@ token or open a pending item. The socket
 path has to fit in the platform's Unix address (108 bytes on Linux,
 including the trailing NUL). A path that does not fit refuses the turn.
 
-The hook is stdlib only. It waits at most 2.5 seconds, under the 30 second
-settings timeout. The socket evaluate itself stops at 2 seconds. A result
-that is already ready is the reply. If the deadline wins before that
-result is stored, a once-token taken for the call is put back and the
-reply is a deny. Exit 0 with a verdict of exactly `allow` is the only
-allow. Every doubt exits 2 and prints a PreToolUse deny. Exit 2 blocks the
-tool even if the JSON says allow. The hook never waits for a person.
+The hook is stdlib only. It waits at most 18 seconds, under the 30 second
+settings timeout. The socket evaluate itself stops at 15 seconds. The
+hook decision budget is 12 seconds. Shortest first: that budget, the
+socket evaluate, the hook process deadline, then the 30 second settings
+timeout. A result that is already stored is the reply. If the deadline
+wins before that result is stored, a once-token taken for the call is
+put back and the reply is an ask with a pending id. Exit 0 with a
+verdict of exactly `allow` is the only allow. Every doubt exits 2 and
+prints a PreToolUse deny. Exit 2 blocks the tool even if the JSON says
+allow. The hook never waits for a person. If the hook gives up before a
+pending id exists, the refusal says it timed out awaiting a decision
+and the user can approve or retry.
 
 On an ask, the daemon records a pending item and the hook denies with
 `pending approval <id>; retry the identical command after approval`. The
@@ -529,7 +534,7 @@ allow, deny, or ask. The jail is still the boundary.
 enabled = false
 endpoint = "http://127.0.0.1:11434/api/chat"
 model = "..."
-# timeout = "2s"          # local max and the enabled-and-unset default
+# timeout = "12s"         # enabled-and-unset default; local cap is 15s
 # explain = false         # optional untrusted reason; managed wins when set
 # load_timeout = "30s"    # managed only; cold-start wait, at most 120s
 # model_may_allow = false # managed policy only
@@ -538,22 +543,28 @@ model = "..."
 The endpoint, when set, must be loopback `http` or `https`, the same
 rule as the classifier. A non-loopback URL is a config error. An
 enabled model with an empty endpoint is the same error. The daemon
-calls it only when `enabled` is true. A local timeout is at most 2
-seconds, and 2 seconds is the default when the key is unset. Managed
+calls it only when `enabled` is true. A local timeout is at most 15
+seconds. When the key is unset, the default is 12 seconds. Managed
 policy may set `timeout` up to 60 seconds. A longer value is clamped.
 `timeout_cap`, from managed policy, can only lower that result. It
-does not raise a local timeout past 2 seconds. A redirect is not
+does not raise a local timeout past 15 seconds. A redirect is not
 followed. Managed `load_timeout` (default 30 seconds when the managed
 file has a `decision_model` section, at most 120) is the deadline for
 one chat call when that Ollama model is not already loaded. It applies
 on the native path. A local-only config gets no cold-load wait. A
 local `load_timeout` is ignored. A bad value refuses startup. On the
-hook path the whole decision stage is bounded at 1.5 seconds
+hook path the whole decision stage is bounded at 12 seconds
 (`HookDecisionBudget`), with no `/api/ps` probe and no load wait. A
-timeout there asks before the socket's 2 second deadline. That ask
-carries a pending id. The socket still tells the hook deny, with the
-pending reason, because the hook cannot wait. Timeouts above that
-budget apply only on the native path.
+timeout there asks before the socket's 15 second deadline. That ask
+carries a pending id. The socket tells the hook deny, with the pending
+reason, because the hook cannot wait. If the socket deadline wins
+before a result is stored, the reply is that same kind of ask. If the
+hook process gives up with no pending id, the refusal says it timed
+out awaiting a decision and the user can approve or retry. Timeouts
+above the 12 second budget apply only on the native path. Deadlines,
+shortest first: the hook decision budget (12s), the socket evaluate
+(15s), the hook process deadline (18s), then the CLI settings timeout
+(30s).
 
 The call sees the tool name, redacted argv (at most 32 items, each cut
 at 200 characters), path arguments named `file_path`, `path`, or
@@ -605,9 +616,10 @@ are stored only from the managed policy file, same as `model_may_allow`.
 A valid local value is ignored, and the daemon logs a warning. An
 out-of-range value refuses startup and clears the decider. A call with
 a bad shape asks and does not send HTTP. `timeout_cap`, when set, is
-applied after the tier: a local timeout is at most 2 seconds, a
+applied after the tier: a local timeout is at most 15 seconds, a
 managed timeout is at most 60 seconds, and the cap can only lower
-that. A cap above 2 seconds does not raise a local timeout. A bad
+that. A cap above 15 seconds does not raise a local timeout. An
+enabled timeout that is unset is 12 seconds. A bad
 timeout string is still a load warning. A bad cap is not. A reload
 that fails to load, including a non-loopback endpoint or a path
 overlap, clears the live decider. `explain` may be set in either file.
@@ -1242,8 +1254,8 @@ go test -v ./web/... | grep -i skip
 - a hook that was not pinned when policy loaded refuses the turn
 - with the daemon critical paths set, a benign command can be approved once, granted for the task, or saved as a bot rule
 - a command that touches a critical path stays critical
-- a deadline that wins before the result is stored leaves a one-time approval unused
-- a deadline after the token was taken either returns that result or puts the token back
+- a deadline that wins before the result is stored records an ask with a pending id and leaves a one-time approval unused
+- a deadline after the token was taken either returns the stored result or puts the token back and asks
 - risky git config is a hard ask for run_shell as well as Claude git
 - the shell jail binds the bot directory, and the Claude deny list names the hook, settings, permbroker, and the token file
 - only an admin repin records a changed hook

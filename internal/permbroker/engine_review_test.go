@@ -133,6 +133,8 @@ func TestSlowInspectDoesNotBlockOtherBot(t *testing.T) {
 	t.Cleanup(func() { _ = fastLn.Close() })
 	e.NoteTurn("slow", "sess", "run", "task")
 	e.NoteTurn("fast", "sess", "run", "task")
+	const budget = 200 * time.Millisecond
+	e.SetEvalTimeout(budget)
 	entered := make(chan struct{})
 	var once sync.Once
 	e.SetInspectHook(func(ctx context.Context, req Request) {
@@ -173,10 +175,10 @@ func TestSlowInspectDoesNotBlockOtherBot(t *testing.T) {
 	if slow.err != nil {
 		t.Fatal(slow.err)
 	}
-	if slow.d < time.Second || slow.d > 5*time.Second {
+	if slow.d < budget/2 || slow.d > 2*time.Second {
 		t.Fatalf("slow took %s %+v", slow.d, slow.rep)
 	}
-	if slow.rep.Verdict != VerdictDeny || strings.Contains(slow.rep.Reason, "pending") {
+	if slow.rep.Verdict != VerdictDeny || slow.rep.Reason == "denied" || !strings.Contains(slow.rep.Reason, "pending approval ") {
 		t.Fatalf("slow %+v", slow.rep)
 	}
 }
@@ -203,9 +205,11 @@ func TestDeadlineDenyKeepsOnceToken(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	e.NoteTurn("bot", "sess", "run", "task")
+	const budget = 80 * time.Millisecond
+	e.SetEvalTimeout(budget)
 	hookDone := make(chan struct{})
 	e.SetInspectHook(func(context.Context, Request) {
-		time.Sleep(evaluateTimeout + time.Second)
+		time.Sleep(budget + 200*time.Millisecond)
 		close(hookDone)
 	})
 	start := time.Now()
@@ -214,10 +218,10 @@ func TestDeadlineDenyKeepsOnceToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Verdict != VerdictDeny || rep.Reason != "denied" || strings.Contains(rep.Reason, "pending") {
+	if rep.Verdict != VerdictDeny || rep.Reason == "denied" || !strings.Contains(rep.Reason, "pending approval ") {
 		t.Fatalf("deadline %+v", rep)
 	}
-	if elapsed < time.Second || elapsed > 5*time.Second {
+	if elapsed < budget/2 || elapsed > time.Second {
 		t.Fatalf("deadline took %s", elapsed)
 	}
 	select {
@@ -265,7 +269,9 @@ func TestGolden_LateDeadlineOnceToken(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	e.NoteTurn("bot", "sess", "run", "task")
-	e.SetAfterEval(func() { time.Sleep(evaluateTimeout + 300*time.Millisecond) })
+	const budget = 80 * time.Millisecond
+	e.SetEvalTimeout(budget)
+	e.SetAfterEval(func() { time.Sleep(budget + 100*time.Millisecond) })
 	t.Cleanup(func() { e.SetAfterEval(nil) })
 	start := time.Now()
 	rep, err := sockRoundErr(ln.Path(), hookMsg("git status"))
@@ -273,29 +279,76 @@ func TestGolden_LateDeadlineOnceToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if elapsed > 6*time.Second {
+	if elapsed > time.Second {
 		t.Fatalf("deadline took %s", elapsed)
 	}
+	// The deadline wins while the token is held. The reply is an ask,
+	// and the token is put back for one later use.
+	if rep.Verdict != VerdictDeny || rep.Reason == "denied" || !strings.Contains(rep.Reason, "pending approval ") {
+		t.Fatalf("deadline %+v", rep)
+	}
 	e.SetAfterEval(nil)
+	e.SetEvalTimeout(0)
 	again, err := sockRoundErr(ln.Path(), hookMsg("git status"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Verdict == VerdictDeny {
-		if again.Verdict != VerdictAllow {
-			t.Fatalf("token lost first %+v again %+v", rep, again)
-		}
-		third, err := sockRoundErr(ln.Path(), hookMsg("git status"))
+	if again.Verdict != VerdictAllow {
+		t.Fatalf("token lost first %+v again %+v", rep, again)
+	}
+	third, err := sockRoundErr(ln.Path(), hookMsg("git status"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Verdict == VerdictAllow {
+		t.Fatalf("token reused %+v", third)
+	}
+}
+
+// The socket deadline asks once. A late Evaluate must not record a
+// second pending item or turn the ask into an allow.
+func TestSocketDeadlineAsksOnce(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		e := testEngine(t)
+		const budget = 30 * time.Millisecond
+		e.SetEvalTimeout(budget)
+		e.NoteTurn("bot", "sess", "run", "task")
+		parent, err := os.MkdirTemp("", "once")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if third.Verdict == VerdictAllow {
-			t.Fatalf("token reused %+v", third)
+		t.Cleanup(func() { _ = os.RemoveAll(parent) })
+		ln, err := e.Listen("bot", filepath.Join(parent, "s.sock"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return
-	}
-	if rep.Verdict != VerdictAllow || again.Verdict == VerdictAllow {
-		t.Fatalf("first %+v again %+v", rep, again)
+		t.Cleanup(func() { _ = ln.Close() })
+		late := make(chan struct{})
+		var once sync.Once
+		e.SetInspectHook(func(ctx context.Context, req Request) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(budget * 4):
+			}
+			once.Do(func() { close(late) })
+		})
+		rep, err := sockRoundErr(ln.Path(), hookMsg("echo hi"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-late:
+		case <-time.After(time.Second):
+			t.Fatal("late evaluate did not finish")
+		}
+		time.Sleep(50 * time.Millisecond)
+		if rep.Verdict == VerdictAllow || rep.Reason == "denied" || !strings.Contains(rep.Reason, "pending approval ") {
+			t.Fatalf("iter %d reply %+v", i, rep)
+		}
+		pending := e.ListPending()
+		if len(pending) != 1 || !strings.Contains(rep.Reason, pending[0].ID) {
+			t.Fatalf("iter %d pending %+v reply %+v", i, pending, rep)
+		}
 	}
 }
 

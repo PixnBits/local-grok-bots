@@ -48,12 +48,19 @@ const (
 	DecisionSeed = 7
 	// DecisionDefaultKeepAlive is the keep_alive sent when policy does not set one.
 	DecisionDefaultKeepAlive = "30m"
-	// DecisionMaxTimeout is the local maximum and the enabled-and-unset
-	// default. A local timeout above this is clamped. Managed policy may
-	// go higher, up to DecisionManagedMaxTimeout.
-	DecisionMaxTimeout = 2 * time.Second
+	// DecisionDefaultTimeout is the enabled-and-unset timeout. A local
+	// file that omits timeout uses this. It is under DecisionMaxTimeout.
+	DecisionDefaultTimeout = 12 * time.Second
+	// DecisionMaxTimeout is the local maximum. A local timeout above
+	// this is clamped. It is not the unset default. Managed policy may
+	// go higher, up to DecisionManagedMaxTimeout. timeout_cap can only
+	// lower the result.
+	DecisionMaxTimeout = 15 * time.Second
 	// DecisionManagedMaxTimeout is the longest timeout a managed policy
-	// or NewDecisionModel may keep. Zero still becomes DecisionMaxTimeout.
+	// or NewDecisionModel may keep. Zero still becomes
+	// DecisionDefaultTimeout. A managed timeout can be shorter than the
+	// local cap. It cannot go past this ceiling. timeout_cap can only
+	// lower the result.
 	DecisionManagedMaxTimeout = 60 * time.Second
 	// DecisionDefaultLoadTimeout is the cold-start wait when managed
 	// policy does not set load_timeout.
@@ -62,11 +69,14 @@ const (
 	DecisionMaxLoadTimeout = 120 * time.Second
 	// HookDecisionBudget bounds the whole decision stage when the
 	// request origin is the hook socket: the first call, a need_info
-	// read, and the second call. It is shorter than evaluateTimeout so
-	// a timeout asks before the socket deadline. The native path does
-	// not use this budget. The hook path does not probe /api/ps and
-	// does not extend the call with load_timeout.
-	HookDecisionBudget = 1500 * time.Millisecond
+	// read, and the second call. Deadlines, shortest first:
+	// HookDecisionBudget, evaluateTimeout, the hook process deadline
+	// (18s), then the CLI settings timeout of 30s. This budget is
+	// shorter than evaluateTimeout so a timeout asks before the socket
+	// deadline. The native path does not use this budget. The hook
+	// path does not probe /api/ps and does not extend the call with
+	// load_timeout.
+	HookDecisionBudget = 12 * time.Second
 )
 
 const (
@@ -283,9 +293,9 @@ func CheckDecisionEndpoint(endpoint string, enabled bool) error {
 }
 
 // NewDecisionModel checks the endpoint. Zero or a negative timeout
-// becomes DecisionMaxTimeout. A timeout above DecisionManagedMaxTimeout
-// is clamped to that ceiling. Redirects are not followed: a redirect
-// can leave loopback.
+// becomes DecisionDefaultTimeout. A timeout above DecisionManagedMaxTimeout
+// is clamped to that ceiling. The local cap is applied by policy, not
+// here. Redirects are not followed: a redirect can leave loopback.
 func NewDecisionModel(endpoint, model string, timeout time.Duration) (*DecisionModel, error) {
 	endpoint = strings.TrimSpace(endpoint)
 	if err := loopbackEndpoint(endpoint); err != nil {
@@ -314,12 +324,14 @@ func refuseDecisionRedirect(*http.Request, []*http.Request) error {
 }
 
 // decisionCallTimeout is the timeout a call may use. Zero and negative
-// become DecisionMaxTimeout. A value above DecisionManagedMaxTimeout
-// is clamped to that ceiling. A shorter positive timeout, including a
-// managed cap below the local max, is kept.
+// become DecisionDefaultTimeout. A value above DecisionManagedMaxTimeout
+// is clamped to that ceiling. A shorter positive timeout is kept,
+// including one above the local cap: policy clamps a local file to
+// DecisionMaxTimeout before this runs. A managed cap below that result
+// is kept. timeout_cap can only lower the stored value.
 func decisionCallTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
-		return DecisionMaxTimeout
+		return DecisionDefaultTimeout
 	}
 	if timeout > DecisionManagedMaxTimeout {
 		return DecisionManagedMaxTimeout
@@ -1200,16 +1212,16 @@ func cleanModelReason(s string) string {
 
 type hookDecisionKey struct{}
 
-// decisionStageContext limits a hook-origin decision to HookDecisionBudget
+// decisionStageContext limits a hook-origin decision to the hook budget
 // and marks the context so Decide does not probe /api/ps. A native
 // request keeps ctx unchanged. The child deadline is what returns an
 // ask while the socket's parent context is still alive.
-func decisionStageContext(ctx context.Context, origin string) (context.Context, context.CancelFunc) {
+func (e *Engine) decisionStageContext(ctx context.Context, origin string) (context.Context, context.CancelFunc) {
 	if origin != OriginHook {
 		return ctx, func() {}
 	}
 	ctx = context.WithValue(ctx, hookDecisionKey{}, true)
-	return context.WithTimeout(ctx, HookDecisionBudget)
+	return context.WithTimeout(ctx, e.stageBudget())
 }
 
 func hookDecision(ctx context.Context) bool {
@@ -1223,7 +1235,7 @@ func hookDecision(ctx context.Context) bool {
 // callModelStage runs the decision stage. On the hook path that stage
 // is the first call, any need_info read, and the second call.
 func (e *Engine) callModelStage(ctx context.Context, decider DecisionDecider, req Request, in inspected, input DecisionInput, ws string) DecisionResult {
-	stage, cancel := decisionStageContext(ctx, req.Origin)
+	stage, cancel := e.decisionStageContext(ctx, req.Origin)
 	defer cancel()
 	return e.callModel(stage, decider, req, in, input, ws)
 }
@@ -1311,15 +1323,18 @@ func stampModel(in inspected, decision, reason string) inspected {
 // allowByModel records a model allow. The audit row is written first.
 // A missing or failed audit write denies. finish would audit a second time.
 func (e *Engine) allowByModel(req Request, in inspected) Decision {
+	if d, ok := storedDecision(req); ok {
+		return d
+	}
 	if err := e.auditDecision(req, in, VerdictAllow, "allowed", "", modelAuditSource, "", ""); err != nil {
 		in.AuditSource = ""
 		return e.finish(req, in, VerdictDeny, "denied", "", "fail-closed", "")
 	}
 	e.noteRequest(req, in)
 	e.noteOutcome(req, in, VerdictAllow, "allowed", "", "")
-	return Decision{
+	return rememberDecision(req, Decision{
 		Verdict: VerdictAllow, Reason: "allowed",
 		Level: in.Level, Actor: modelAuditSource, InputHash: in.Hash,
 		Eligible: in.Eligible, Compound: in.Compound,
-	}
+	})
 }

@@ -86,6 +86,9 @@ func (e *Engine) capture(req Request) evalSnap {
 }
 
 func (e *Engine) failClosed(req Request) Decision {
+	if req.eval != nil {
+		return e.deadlineAsk(req)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.finish(req, inspected{ClassNote: "none"}, VerdictDeny, "denied", "", "fail-closed", "")

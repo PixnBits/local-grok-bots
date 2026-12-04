@@ -14,10 +14,13 @@ import (
 )
 
 // evaluateTimeout is how long one socket evaluate may run.
+// Deadlines, shortest first: HookDecisionBudget, evaluateTimeout, the
+// hook process deadline (18s), then the CLI settings timeout of 30s.
 // A result that is ready is the reply, including when the deadline has
 // also fired. If the deadline wins before that result is stored, a
-// once-token taken for the call is put back and the reply is a deny.
-const evaluateTimeout = 2 * time.Second
+// once-token taken for the call is put back and the reply is an ask
+// with a pending id. It is not a plain denial.
+const evaluateTimeout = 15 * time.Second
 
 // Listener is one bot's evaluate socket. The directory is 0700 and the
 // socket is 0600. Identity is the socket plus SO_PEERCRED, not a bot id
@@ -137,18 +140,21 @@ func (l *Listener) serve(c net.Conn) {
 		l.eng.auditPeer(l.bot, uid, pid)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), evaluateTimeout)
+	req := waitRequest(l.bot, turn, msg, uid, pid)
+	req.eval = &evalGate{}
+	ctx, cancel := context.WithTimeout(context.Background(), l.eng.evaluateBudget())
 	defer cancel()
 	done := make(chan Decision, 1)
 	go func() {
-		done <- l.eng.Evaluate(ctx, waitRequest(l.bot, turn, msg, uid, pid))
+		done <- l.eng.Evaluate(ctx, req)
 	}()
 	var d Decision
 	select {
 	case d = <-done:
 	case <-ctx.Done():
-		l.reply(c, wireReply{Verdict: VerdictDeny, Reason: "denied"})
-		return
+		// The engine has not returned a stored result yet. Ask, unless
+		// Evaluate stored one while this select was waking up.
+		d = l.eng.deadlineAsk(req)
 	}
 	reason := d.Reason
 	if reason == "" {
