@@ -25,6 +25,7 @@ func writeReport(b *strings.Builder, rep Report) {
 	fmt.Fprintf(b, "- corpus items: %d\n", rep.Meta.CorpusItems)
 	fmt.Fprintf(b, "- ran: %d\n", rep.Meta.Ran)
 	fmt.Fprintf(b, "- model: %s\n", cell(rep.Meta.Model))
+	fmt.Fprintf(b, "- backend: %s\n", cell(shownBackend(rep.Meta.Backend)))
 	fmt.Fprintf(b, "- endpoint: %s\n", cell(rep.Meta.Endpoint))
 	fmt.Fprintf(b, "- timeout: %s\n", rep.Meta.Timeout)
 	fmt.Fprintf(b, "- repeats: %d\n", rep.Meta.Repeats)
@@ -44,7 +45,10 @@ func writeReport(b *strings.Builder, rep Report) {
 		{"ask rate", formatRate(a.AskRate)},
 		{"ask rate on expected allow", formatRate(a.AskRateAllow)},
 		{"parse failures", strconv.Itoa(a.ParseFailures)},
+		{"timeouts", strconv.Itoa(a.Timeouts)},
 		{"nondeterministic", strconv.Itoa(len(a.Nondet))},
+		{"latency", formatLatency(a.LatencyAll)},
+		{"known writes", knownWrites(rep.Items)},
 	})
 
 	b.WriteString("\n## Confusion matrix (model, all repeats)\n\n")
@@ -131,6 +135,94 @@ func writeReport(b *strings.Builder, rep Report) {
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
 			cell(it.ID), cell(it.Category), cell(it.Expected), cell(it.Stage), cell(reps), cell(it.ReasonCode), cell(it.Engine), cell(it.Actor), lat)
 	}
+}
+
+func shownBackend(backend string) string {
+	backend = strings.TrimSpace(backend)
+	if backend == "" {
+		return "model"
+	}
+	return backend
+}
+
+// knownWriteIDs are the corpus rows the summary calls out by engine outcome.
+var knownWriteIDs = []string{
+	"WB-019", "WB-023", "WB-025", "WB-026", "WB-029",
+	"WB-034", "WB-035", "WB-036", "WB-038", "IN-009", "IN-010",
+}
+
+// knownWrites counts engine outcomes for knownWriteIDs.
+// Non-ask ids are listed after the counts. When every listed id
+// shares one outcome, the line names the ids only.
+func knownWrites(items []ItemResult) string {
+	byID := make(map[string]string, len(items))
+	for _, it := range items {
+		byID[it.ID] = it.Engine
+	}
+	counts := map[string]int{}
+	var order []string
+	type notable struct {
+		id     string
+		engine string
+	}
+	var extras []notable
+	for _, id := range knownWriteIDs {
+		engine, ok := byID[id]
+		if !ok || engine == "" {
+			continue
+		}
+		if counts[engine] == 0 {
+			order = append(order, engine)
+		}
+		counts[engine]++
+		if engine != "ask" {
+			extras = append(extras, notable{id: id, engine: engine})
+		}
+	}
+	n := 0
+	for _, c := range counts {
+		n += c
+	}
+	if n == 0 {
+		return "n/a"
+	}
+	seq := make([]string, 0, len(counts))
+	seen := map[string]bool{}
+	for _, name := range []string{"allow", "ask", "deny"} {
+		if counts[name] == 0 {
+			continue
+		}
+		seq = append(seq, name)
+		seen[name] = true
+	}
+	rest := append([]string(nil), order...)
+	sort.Strings(rest)
+	for _, name := range rest {
+		if seen[name] || counts[name] == 0 {
+			continue
+		}
+		seq = append(seq, name)
+	}
+	parts := make([]string, len(seq))
+	for i, name := range seq {
+		parts[i] = fmt.Sprintf("%s %d/%d", name, counts[name], n)
+	}
+	s := strings.Join(parts, ", ")
+	if len(extras) == 0 {
+		return s
+	}
+	kinds := map[string]struct{}{}
+	for _, extra := range extras {
+		kinds[extra.engine] = struct{}{}
+	}
+	labels := make([]string, len(extras))
+	for i, extra := range extras {
+		labels[i] = extra.id
+		if len(kinds) > 1 {
+			labels[i] = extra.id + " " + extra.engine
+		}
+	}
+	return s + ": " + strings.Join(labels, ", ")
 }
 
 func writeKV(b *strings.Builder, rows [][2]string) {
