@@ -1,0 +1,1 @@
+{"argv":["cat","README.md"],"compound":false,"eligible":true,"hard_ask":false,"level":"low","model":"lgb-decider","tool":"shell","user":"read the readme"}
