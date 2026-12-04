@@ -109,6 +109,13 @@ func jailWorkCD(path string) bool {
 	return path == "/work" || strings.HasPrefix(path, "/work/")
 }
 
+// ReadonlyArgv is readonlyPart. It is true when argv is in the fixed
+// read-only set and every path stays inside workspace. Callers pass the
+// working directory and workspace the broker already uses.
+func ReadonlyArgv(argv []string, cwd, workspace string) bool {
+	return readonlyPart(argv, cwd, workspace)
+}
+
 func readonlyPart(argv []string, cwd, workspace string) bool {
 	if len(argv) == 0 {
 		return false

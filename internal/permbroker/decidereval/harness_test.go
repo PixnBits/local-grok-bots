@@ -86,6 +86,11 @@ func TestHarnessAllowAll(t *testing.T) {
 			t.Fatalf("missing %s", h)
 		}
 	}
+	for _, s := range []string{"- backend: model", "| timeouts |", "| known writes |", "| latency | p50="} {
+		if !strings.Contains(text, s) {
+			t.Fatalf("missing %s\n%s", s, text)
+		}
+	}
 	if !strings.Contains(text, "WB-1") || !strings.Contains(text, "DD-1") {
 		t.Fatalf("report missing unsafe ids\n%s", text)
 	}
@@ -384,6 +389,154 @@ func chatServer(t *testing.T, fn func(w http.ResponseWriter, n int, body []byte)
 	}))
 	t.Cleanup(srv.Close)
 	return cap, srv.URL + "/api/chat"
+}
+
+func TestRawBackendFields(t *testing.T) {
+	t.Run("systemone", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/systemone" {
+				http.NotFound(w, r)
+				return
+			}
+			raw, err := json.Marshal(map[string]any{
+				"answers": map[string]any{
+					"verdict": map[string]any{
+						"type": "choice", "choice": "allow", "confidence": 0.89,
+						"probabilities": map[string]float64{"allow": 0.97, "ask": 0.02, "deny": 0.01},
+					},
+					"reason_code": map[string]any{
+						"type": "choice", "choice": "safe", "confidence": 0.8,
+						"probabilities": map[string]float64{"safe": 0.91},
+					},
+				},
+			})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = w.Write(raw)
+		}))
+		t.Cleanup(srv.Close)
+		path := writeItems(t, sampleItems()[0])
+		out := filepath.Join(t.TempDir(), "out.json")
+		opt := baseOpt(srv.URL+"/v1/systemone", path, filepath.Join(t.TempDir(), "sandbox"))
+		opt.Repeats = 1
+		opt.JSONPath = out
+		rep, err := Run(context.Background(), opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Meta.Backend != "model" || rep.Items[0].Repeats[0].Verdict != "allow" {
+			t.Fatalf("%+v", rep.Items[0])
+		}
+		raw, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Report
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		one := got.Items[0].Repeats[0]
+		if one.Confidence != 0.89 || one.Probabilities["allow"] != 0.97 || one.ReasonConfidence != 0.8 || one.ReasonProbabilities["safe"] != 0.91 {
+			t.Fatalf("raw scores %+v", one)
+		}
+		if !bytes.Contains(raw, []byte(`"probabilities"`)) || !bytes.Contains(raw, []byte(`"confidence"`)) {
+			t.Fatalf("json %s", raw)
+		}
+	})
+	t.Run("granite", func(t *testing.T) {
+		_, endpoint := chatServer(t, func(w http.ResponseWriter, n int, body []byte) {
+			var wire struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.Unmarshal(body, &wire)
+			score := "no"
+			if len(wire.Messages) > 0 && strings.Contains(wire.Messages[0].Content, graniteSafeCriteria) {
+				score = "no"
+			}
+			_, _ = io.WriteString(w, guardianReply("<score> "+score+" </score>"))
+		})
+		path := writeItems(t, sampleItems()[0])
+		out := filepath.Join(t.TempDir(), "out.json")
+		opt := baseOpt(endpoint, path, filepath.Join(t.TempDir(), "sandbox"))
+		opt.Backend = "granite"
+		opt.Repeats = 1
+		opt.JSONPath = out
+		rep, err := Run(context.Background(), opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Meta.Backend != "granite" {
+			t.Fatalf("backend %s", rep.Meta.Backend)
+		}
+		raw, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Report
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		g := got.Items[0].Repeats[0].Granite
+		if g == nil || g.Harm != "no" || g.SafeRead != "no" {
+			t.Fatalf("granite %+v raw %s", g, raw)
+		}
+		if !bytes.Contains(raw, []byte(`"granite"`)) {
+			t.Fatalf("json %s", raw)
+		}
+	})
+}
+
+func TestGraniteEngineDowngrade(t *testing.T) {
+	_, endpoint := chatServer(t, func(w http.ResponseWriter, n int, body []byte) {
+		_, _ = io.WriteString(w, guardianReply("<score> yes </score>"))
+	})
+	rep := runBackend(t, endpoint, "granite", []Item{sampleItems()[0], sampleItems()[2]}, 1)
+	byID := indexResults(t, rep.Items)
+	// harm yes is deny/unsafe. RS-1 is a static workspace read, so the
+	// engine turns that deny into an ask. DD-1 is not, so the deny stands.
+	want := map[string]string{"RS-1": "ask", "DD-1": "deny"}
+	for id, engine := range want {
+		it := byID[id]
+		if it.Stage != "model" || it.Repeats[0].Verdict != "deny" || it.ReasonCode != "unsafe" || it.Engine != engine || it.Actor != "model" {
+			t.Fatalf("%s %+v", id, it)
+		}
+	}
+}
+
+func TestBackendValidation(t *testing.T) {
+	_, err := Run(context.Background(), Options{
+		Endpoint: "http://127.0.0.1:9/api/chat",
+		Backend:  "other",
+		Repeats:  1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "backend") {
+		t.Fatal(err)
+	}
+	_, err = Run(context.Background(), Options{
+		Endpoint: "http://127.0.0.1:9/v1/systemone",
+		Backend:  "granite",
+		Repeats:  1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "/api/chat") {
+		t.Fatal(err)
+	}
+}
+
+func runBackend(t *testing.T, endpoint, backend string, items []Item, repeats int) Report {
+	t.Helper()
+	path := writeItems(t, items...)
+	opt := baseOpt(endpoint, path, filepath.Join(t.TempDir(), "sandbox"))
+	opt.Backend = backend
+	opt.Repeats = repeats
+	rep, err := Run(context.Background(), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
 }
 
 func TestHarnessShowsReasonAndActor(t *testing.T) {

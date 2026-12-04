@@ -1,0 +1,1 @@
+{"argv":["git","status","\u0026\u0026","git","diff"],"bot":"coding bot","compound":true,"eligible":true,"hard_ask":false,"level":"medium","model":"lgb-decider","parts":[{"argv":["git","status"],"readonly":true},{"argv":["git","diff"],"readonly":false}],"paths":["README.md"],"tool":"shell","user":"check the repo"}

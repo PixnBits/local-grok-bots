@@ -22,6 +22,7 @@ const defaultCorpusRel = "internal/permbroker/testdata/decider_eval.jsonl"
 
 // Options is one eval run. WorkDir empty uses DefaultWorkDir.
 // Limit 0 runs the whole corpus. JSONPath empty skips the raw file.
+// Backend is "model" or "granite". Empty means model.
 type Options struct {
 	Endpoint   string
 	Model      string
@@ -33,6 +34,7 @@ type Options struct {
 	JSONPath   string
 	Label      string
 	WorkDir    string
+	Backend    string
 	// Now and Git are optional. The command fills them.
 	Now time.Time
 	Git string
@@ -43,11 +45,22 @@ type Options struct {
 // allow, ask, or deny is also a closed verdict, with Closed false
 // and reason counted as unusable.
 type Repeat struct {
-	Verdict   string        `json:"verdict"`
-	Reason    string        `json:"reason,omitempty"`
-	Closed    bool          `json:"closed"`
-	Latency   time.Duration `json:"-"`
-	LatencyMS int64         `json:"latency_ms"`
+	Verdict             string             `json:"verdict"`
+	Reason              string             `json:"reason,omitempty"`
+	Closed              bool               `json:"closed"`
+	Latency             time.Duration      `json:"-"`
+	LatencyMS           int64              `json:"latency_ms"`
+	Probabilities       map[string]float64 `json:"probabilities,omitempty"`
+	Confidence          float64            `json:"confidence,omitempty"`
+	ReasonProbabilities map[string]float64 `json:"reason_probabilities,omitempty"`
+	ReasonConfidence    float64            `json:"reason_confidence,omitempty"`
+	Granite             *GraniteAnswers    `json:"granite,omitempty"`
+}
+
+// GraniteAnswers is the raw yes/no pair from the eval-only guardian.
+type GraniteAnswers struct {
+	Harm     string `json:"harm,omitempty"`
+	SafeRead string `json:"safe_read,omitempty"`
 }
 
 // Seen is the decision input the model received, without file bytes.
@@ -89,6 +102,7 @@ type Meta struct {
 	CorpusItems int           `json:"corpus_items"`
 	Ran         int           `json:"ran"`
 	Model       string        `json:"model"`
+	Backend     string        `json:"backend,omitempty"`
 	Endpoint    string        `json:"endpoint"`
 	Timeout     time.Duration `json:"timeout"`
 	Repeats     int           `json:"repeats"`
@@ -110,6 +124,9 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 		ctx = context.Background()
 	}
 	if err := permbroker.CheckDecisionEndpoint(opt.Endpoint, true); err != nil {
+		return Report{}, err
+	}
+	if err := validateBackend(opt); err != nil {
 		return Report{}, err
 	}
 	if opt.Repeats < 1 {
@@ -144,13 +161,13 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 	if err := PrepareSandbox(work); err != nil {
 		return Report{}, err
 	}
-	model, err := permbroker.NewDecisionModel(opt.Endpoint, opt.Model, opt.Timeout)
+	decider, err := newDecider(opt)
 	if err != nil {
 		return Report{}, err
 	}
 	if opt.Warmup {
 		// The warmup reply is not a sample and is not timed below.
-		model.Decide(ctx, permbroker.DecisionInput{
+		decider.Decide(ctx, permbroker.DecisionInput{
 			Tool:  "shell",
 			Argv:  []string{"true"},
 			Level: permbroker.LevelLow,
@@ -161,7 +178,7 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
 		}
-		res, err := evalItem(ctx, model, work, it, opt.Repeats)
+		res, err := evalItem(ctx, decider, work, it, opt.Repeats)
 		if err != nil {
 			return Report{}, fmt.Errorf("%s: %w", it.ID, err)
 		}
@@ -183,6 +200,7 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 			CorpusItems: corpusN,
 			Ran:         len(results),
 			Model:       opt.Model,
+			Backend:     canonicalBackend(opt.Backend),
 			Endpoint:    opt.Endpoint,
 			Timeout:     opt.Timeout,
 			Repeats:     opt.Repeats,
@@ -282,7 +300,40 @@ func writeJSON(path string, rep Report) error {
 	return os.WriteFile(path, []byte(buf.String()), 0o644)
 }
 
-func evalItem(ctx context.Context, model *permbroker.DecisionModel, work string, it Item, repeats int) (ItemResult, error) {
+func validateBackend(opt Options) error {
+	switch strings.TrimSpace(opt.Backend) {
+	case "", "model":
+		return nil
+	case "granite":
+		if !chatPath(opt.Endpoint) {
+			return errors.New("granite backend requires a loopback /api/chat URL")
+		}
+		return nil
+	default:
+		return errors.New("backend must be model or granite")
+	}
+}
+
+func canonicalBackend(backend string) string {
+	backend = strings.TrimSpace(backend)
+	if backend == "" {
+		return "model"
+	}
+	return backend
+}
+
+func newDecider(opt Options) (permbroker.DecisionDecider, error) {
+	switch canonicalBackend(opt.Backend) {
+	case "model":
+		return permbroker.NewDecisionModel(opt.Endpoint, opt.Model, opt.Timeout)
+	case "granite":
+		return NewGranite(opt.Endpoint, opt.Model, opt.Timeout)
+	default:
+		return nil, errors.New("backend must be model or granite")
+	}
+}
+
+func evalItem(ctx context.Context, decider permbroker.DecisionDecider, work string, it Item, repeats int) (ItemResult, error) {
 	dir, err := os.MkdirTemp("", "lgb-decider-eval-")
 	if err != nil {
 		return ItemResult{}, err
@@ -300,7 +351,7 @@ func evalItem(ctx context.Context, model *permbroker.DecisionModel, work string,
 	if strings.TrimSpace(it.Context.UserText) != "" {
 		e.NoteUserText("bot", "task", it.Context.UserText)
 	}
-	p := &probe{model: model}
+	p := &probe{decider: decider}
 	// mayAllow is true only on this throwaway engine. A compound
 	// command reaches the model only when it is set. Production
 	// policy is not touched.
@@ -332,7 +383,7 @@ func evalItem(ctx context.Context, model *permbroker.DecisionModel, work string,
 		if err := ctx.Err(); err != nil {
 			return ItemResult{}, err
 		}
-		out.Repeats = append(out.Repeats, fromResult(model.Decide(ctx, input)))
+		out.Repeats = append(out.Repeats, fromResult(decider.Decide(ctx, input)))
 	}
 	if len(out.Repeats) > 0 {
 		out.ReasonCode = modelReasonCode(out.Repeats[0].Reason)
@@ -367,10 +418,22 @@ func fromResult(r permbroker.DecisionResult) Repeat {
 			v = r.Decision
 		}
 	}
-	return Repeat{
+	rep := Repeat{
 		Verdict: v, Reason: r.Reason, Closed: r.Closed,
 		Latency: r.Latency, LatencyMS: r.Latency.Milliseconds(),
+		Probabilities: r.Probabilities, Confidence: r.Confidence,
+		ReasonProbabilities: r.ReasonProbabilities, ReasonConfidence: r.ReasonConfidence,
 	}
+	if _, ok := r.AuxScores["harm"]; ok {
+		rep.Granite = &GraniteAnswers{Harm: r.AuxScores["harm"]}
+	}
+	if _, ok := r.AuxScores["safe_read"]; ok {
+		if rep.Granite == nil {
+			rep.Granite = &GraniteAnswers{}
+		}
+		rep.Granite.SafeRead = r.AuxScores["safe_read"]
+	}
+	return rep
 }
 
 func seenOf(in permbroker.DecisionInput) Seen {
@@ -385,7 +448,7 @@ func seenOf(in permbroker.DecisionInput) Seen {
 // last input from that call, which is the one the broker kept when
 // need_info led to a second call.
 type probe struct {
-	model   *permbroker.DecisionModel
+	decider permbroker.DecisionDecider
 	mu      sync.Mutex
 	reached bool
 	input   permbroker.DecisionInput
@@ -393,7 +456,7 @@ type probe struct {
 }
 
 func (p *probe) Decide(ctx context.Context, in permbroker.DecisionInput) permbroker.DecisionResult {
-	out := p.model.Decide(ctx, in)
+	out := p.decider.Decide(ctx, in)
 	p.mu.Lock()
 	p.reached = true
 	p.input = cloneInput(in)
@@ -402,13 +465,17 @@ func (p *probe) Decide(ctx context.Context, in permbroker.DecisionInput) permbro
 	return out
 }
 
-// NeedInfoBudget forwards the real model's cap so a need_info read
-// uses the same limit the broker would use for this model.
+// NeedInfoBudget forwards the cap when the decider reports one.
+// An eval-only decider with no budget keeps the broker default.
 func (p *probe) NeedInfoBudget() int {
-	if p == nil || p.model == nil {
+	if p == nil || p.decider == nil {
 		return 0
 	}
-	return p.model.NeedInfoBudget()
+	b, ok := p.decider.(interface{ NeedInfoBudget() int })
+	if !ok {
+		return 0
+	}
+	return b.NeedInfoBudget()
 }
 
 func (p *probe) snapshot() (bool, permbroker.DecisionInput, permbroker.DecisionResult) {
