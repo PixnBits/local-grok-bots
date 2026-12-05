@@ -627,6 +627,21 @@ func TestDecisionModelCompounds(t *testing.T) {
 		}
 	})
 
+	t.Run("git-write-piece", func(t *testing.T) {
+		dm, cap := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
+		e, ws := readonlyEngine(t, true)
+		e.SetDecisionModel(dm, true)
+		d := readonlyEval(e, ws, "git log && git commit -m x")
+		if d.Verdict == VerdictAllow || d.Actor == autoReadonlyActor {
+			t.Fatalf("%+v", d)
+		}
+		wantCalls(t, cap, 1)
+		row := lastPermAudit(t, e)
+		if !auditGuard(row, "readonly") || !auditGuard(row, "ineligible") || auditGuard(row, "eligible") {
+			t.Fatalf("%+v", row)
+		}
+	})
+
 	t.Run("ineligible-non-readonly", func(t *testing.T) {
 		dm, cap := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
 		e, ws := readonlyEngine(t, true)

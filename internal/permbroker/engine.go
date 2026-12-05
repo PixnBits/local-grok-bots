@@ -758,13 +758,11 @@ func (e *Engine) classifierMayAllowLocked(bot string) bool {
 	return true
 }
 
-// classifierMayAllowCommandLocked is the guard for any classifier input
-// that would contribute to an allow. The classifier still cannot allow
-// a call. Each condition is separate so a test can drop one of them.
-// commandMayAllow is the command half of the allow guard. It does not
+// commandMayAllowClass is the command half of a saved allow. It does not
 // look at the bot baseline. A task grant for a compound does not use it:
-// a compound is not eligible and is still grantable.
-func commandMayAllow(in inspected) bool {
+// a compound is not eligible and is still grantable. A stored human allow
+// of a medium git write still matches. The model path uses commandMayAllow.
+func commandMayAllowClass(in inspected) bool {
 	if !in.Literal || !in.Eligible || in.Compound {
 		return false
 	}
@@ -773,6 +771,23 @@ func commandMayAllow(in inspected) bool {
 	}
 	return true
 }
+
+// commandMayAllow is the model-allow class. A git table row that writes
+// or is hard stays an ask. A filter output operand or output flag stays
+// an ask.
+func commandMayAllow(in inspected) bool {
+	if !commandMayAllowClass(in) {
+		return false
+	}
+	if gitTableStateChange(in.Argv) || filterOutputArgv(in.Argv) {
+		return false
+	}
+	return true
+}
+
+// classifierMayAllowCommandLocked is the guard for any classifier input
+// that would contribute to an allow. The classifier still cannot allow
+// a call. Each condition is separate so a test can drop one of them.
 
 func (e *Engine) classifierMayAllowCommandLocked(bot string, in inspected) bool {
 	if !commandMayAllow(in) {
@@ -1640,7 +1655,7 @@ func (e *Engine) cancelled(ctx context.Context, req Request, in inspected) (Deci
 }
 
 func (e *Engine) applyRule(req Request, in inspected, rule *Rule) Decision {
-	if rule.Effect == EffectAllow && (!autoAllowOK(in) || !commandMayAllow(in) || raisedBlocks(in, rule)) {
+	if rule.Effect == EffectAllow && (!autoAllowOK(in) || !commandMayAllowClass(in) || raisedBlocks(in, rule)) {
 		return e.ask(req, in)
 	}
 	e.touch(rule)

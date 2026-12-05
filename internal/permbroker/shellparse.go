@@ -502,6 +502,12 @@ func wrapperArgv(argv []string) bool {
 		return true
 	}
 	base := baseName(argv[0])
+	// sed stays in wrapperNames. Only the print-only shape is a read.
+	if base == "sed" {
+		if _, _, ok := sedPrintShape(argv); ok {
+			return false
+		}
+	}
 	for _, name := range wrapperNames {
 		if base == name {
 			return true

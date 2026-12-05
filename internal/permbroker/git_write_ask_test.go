@@ -15,11 +15,15 @@ func TestGolden_GitWriteAsks(t *testing.T) {
 		"git add main.go",
 		"git stash",
 		"git stash pop",
+		"git stash drop",
 		"git commit -am x",
 		"git reset --hard",
 		"git checkout -- .",
 		"git clean -fd",
 		"git restore .",
+		"git branch -D old",
+		"git push",
+		"git push --force",
 	}
 	e, ws := readonlyEngine(t, true)
 	for _, cmd := range cmds {
@@ -43,15 +47,27 @@ func TestGolden_GitWriteAsks(t *testing.T) {
 		}
 	})
 
-	// The eval harness sets model_may_allow. git add -A is medium,
-	// eligible, and literal, so a model allow stands. That is this gate,
-	// not a static allow.
+	// model_may_allow is on and the model says allow. A git table row
+	// that writes or is hard stays an ask.
 	t.Run("model-allow-may-allow-on", func(t *testing.T) {
 		dm, _ := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
 		e, ws := readonlyEngine(t, true)
 		e.SetDecisionModel(dm, true)
-		d := readonlyEval(e, ws, "git add -A")
-		if d.Verdict != VerdictAllow || d.Actor != modelAuditSource || d.PendingID != "" {
+		for _, cmd := range cmds {
+			d := readonlyEval(e, ws, cmd)
+			if d.Verdict == VerdictAllow || d.PendingID == "" || d.Actor == autoReadonlyActor {
+				t.Fatalf("%s %+v", cmd, d)
+			}
+		}
+	})
+
+	t.Run("saved-rule-still-allows-add", func(t *testing.T) {
+		e, ws := readonlyEngine(t, false)
+		if _, err := e.SaveRule(Rule{Effect: EffectAllow, Argv: []string{"git", "add", "main.go"}, Tool: ToolShell, Scope: ScopeBot, BotID: "bot"}); err != nil {
+			t.Fatal(err)
+		}
+		d := readonlyEval(e, ws, "git add main.go")
+		if d.Verdict != VerdictAllow || d.PendingID != "" {
 			t.Fatalf("%+v", d)
 		}
 	})

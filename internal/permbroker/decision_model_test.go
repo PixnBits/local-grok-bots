@@ -66,7 +66,7 @@ func TestDecisionModelDeny(t *testing.T) {
 	dm, cap := decisionServer(t, `{"verdict":"deny","reason_code":"unsafe"}`)
 	e := testEngine(t)
 	e.SetDecisionModel(dm, true)
-	d := e.Evaluate(context.Background(), bashReq("bot", "sess", "task", "/work", "git log"))
+	d := e.Evaluate(context.Background(), bashReq("bot", "sess", "task", "/work", "git diff"))
 	if d.Verdict != VerdictDeny || d.PendingID != "" || d.Actor != modelAuditSource {
 		t.Fatalf("%+v", d)
 	}
