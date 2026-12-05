@@ -773,12 +773,16 @@ func commandMayAllowClass(in inspected) bool {
 }
 
 // commandMayAllow is the model-allow class. A git table row that writes
-// or is hard stays an ask.
+// or is hard stays an ask. A filter output operand or output flag stays
+// an ask.
 func commandMayAllow(in inspected) bool {
 	if !commandMayAllowClass(in) {
 		return false
 	}
-	return !gitTableStateChange(in.Argv)
+	if gitTableStateChange(in.Argv) || filterOutputArgv(in.Argv) {
+		return false
+	}
+	return true
 }
 
 // classifierMayAllowCommandLocked is the guard for any classifier input

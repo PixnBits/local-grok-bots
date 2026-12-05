@@ -126,11 +126,28 @@ func readonlyPart(argv []string, cwd, workspace string) bool {
 	paths, _, ok := readFileShape(argv)
 	if !ok {
 		// A stdin filter has no file operand. readFileShape rejects that
-		// shape. The filter table is the allowlist for it.
-		return filterArgv(argv)
+		// shape. The filter table is the allowlist for it. A file operand
+		// on that allow still has to stay inside the workspace.
+		if !filterArgv(argv) {
+			return false
+		}
+		return filterOperandsInside(argv, cwd, workspace)
 	}
 	for _, p := range paths {
-		if readonlyPathRefused(p) || !resolvesInside(p, cwd, workspace) {
+		if readonlyPathRefused(p) || !operandInside(p, cwd, workspace) {
+			return false
+		}
+	}
+	return true
+}
+
+func filterOperandsInside(argv []string, cwd, workspace string) bool {
+	files, parsed := filterFileOperands(argv)
+	if !parsed {
+		return false
+	}
+	for _, p := range files {
+		if readonlyPathRefused(p) || !operandInside(p, cwd, workspace) {
 			return false
 		}
 	}
@@ -219,7 +236,7 @@ func classifyReadFile(argv []string, cwd, workspace string) (argvClass, bool) {
 	c := argvClass{Level: LevelLow}
 	if workspace != "" {
 		for _, p := range paths {
-			if !resolvesInside(p, cwd, workspace) {
+			if !operandInside(p, cwd, workspace) {
 				c.Hard = true
 				c.Reason = "path"
 				break

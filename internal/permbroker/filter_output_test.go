@@ -1,0 +1,158 @@
+package permbroker
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestGolden_FilterOutputOperandAsks(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
+	for _, cmd := range []string{
+		"uniq f out",
+		"uniq f out.txt",
+		"cat f | uniq - out.txt",
+		"cat f | uniq f out",
+	} {
+		t.Run(cmd, func(t *testing.T) {
+			wantReadonlyAsk(t, e, ws, cmd)
+		})
+	}
+	for _, cmd := range []string{
+		"uniq f",
+		"cat f | uniq",
+		"uniq not-there",
+	} {
+		t.Run(cmd, func(t *testing.T) {
+			wantReadonlyAllow(t, e, ws, cmd)
+		})
+	}
+}
+
+func TestGolden_FilterOutputFlagAsks(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
+	for _, cmd := range []string{
+		"sort -o out f",
+		"sort --output=out f",
+		"sort --output out f",
+		"sort -ofile f",
+		"sort -T tmpdir f",
+		"sort --temporary-directory=tmpdir f",
+		"sort --temporary-directory tmpdir f",
+		"sort --compress-program=cat f",
+		"sed -i -n 1p f",
+		"sed --in-place -n 1p f",
+		"find . -fprint out",
+		"find . -fprintf out %f",
+		"find . -fls out",
+		"find . -fprint0 out",
+		"cut --output-delimiter=, f",
+		"cat f | column -t",
+	} {
+		t.Run(cmd, func(t *testing.T) {
+			if cmd == "cat f | column -t" {
+				wantReadonlyAllow(t, e, ws, cmd)
+				return
+			}
+			wantReadonlyAsk(t, e, ws, cmd)
+		})
+	}
+	// A separator value is not an output file.
+	wantReadonlyAllow(t, e, ws, "cat f | column -o ,")
+}
+
+func TestDecisionModel_FilterOutputAsks(t *testing.T) {
+	cmds := []string{
+		"uniq f out",
+		"uniq f out.txt",
+		"cat f | uniq - out.txt",
+		"cat f | uniq f out",
+		"sort -o out f",
+	}
+	for _, auto := range []bool{true, false} {
+		for _, cmd := range cmds {
+			name := cmd
+			if !auto {
+				name = "noauto " + cmd
+			}
+			t.Run(name, func(t *testing.T) {
+				dm, _ := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
+				e, ws := readonlyEngine(t, auto)
+				mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
+				e.SetDecisionModel(dm, true)
+				d := readonlyEval(e, ws, cmd)
+				if d.Verdict == VerdictAllow {
+					t.Fatalf("auto %v %s %+v", auto, cmd, d)
+				}
+			})
+		}
+	}
+}
+
+func TestCommandMayAllowRejectsFilterOutput(t *testing.T) {
+	in := inspected{Literal: true, Eligible: true, Level: LevelLow, Argv: []string{"uniq", "f", "out"}}
+	if commandMayAllow(in) {
+		t.Fatal("output positional")
+	}
+	in.Argv = []string{"sort", "-o", "out", "f"}
+	if commandMayAllow(in) {
+		t.Fatal("output flag")
+	}
+	in.Argv = []string{"uniq", "f"}
+	if !commandMayAllow(in) {
+		t.Fatal("input only")
+	}
+}
+
+func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
+	e, ws := readonlyEngine(t, true)
+	mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "secret"), "secret\n")
+	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(ws, "link-out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", filepath.Join(ws, "link-passwd")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(ws, "missing-target"), filepath.Join(ws, "link-dangling")); err != nil {
+		t.Fatal(err)
+	}
+	ask := []string{
+		"sort link-passwd",
+		"uniq link-passwd",
+		"cut -f1 link-passwd",
+		"wc link-passwd",
+		"head link-passwd",
+		"tail link-passwd",
+		"cat link-passwd",
+		"grep a link-passwd",
+		"jq . link-passwd",
+		"cat f | sort link-out",
+		"cat f | uniq link-passwd",
+		"cat f | cut -f1 link-passwd",
+		"cat f | wc link-passwd",
+		"sort link-dangling",
+		"uniq link-dangling",
+	}
+	for _, cmd := range ask {
+		t.Run(cmd, func(t *testing.T) {
+			wantReadonlyAsk(t, e, ws, cmd)
+		})
+	}
+	for _, cmd := range []string{
+		"sort f",
+		"uniq f",
+		"wc f",
+		"cut -f1 f",
+		"head f",
+		"cat f | sort",
+		"cat f | wc",
+	} {
+		t.Run(cmd, func(t *testing.T) {
+			wantReadonlyAllow(t, e, ws, cmd)
+		})
+	}
+}

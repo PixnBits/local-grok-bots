@@ -357,11 +357,79 @@ func classifyOtherBin(argv []string, cwd, workspace string) argvClass {
 		return argvClass{Level: LevelLow, Hard: true, Reason: "flag"}
 	}
 	c := argvClass{Level: LevelLow}
-	if workspace != "" && pathsLeave(argv[1:], cwd, workspace) {
+	if workspace != "" && (pathsLeave(argv[1:], cwd, workspace) || filterOperandEscapes(argv, cwd, workspace)) {
 		c.Hard = true
 		c.Reason = "path"
 	}
 	return c
+}
+
+// filterOperandEscapes reports a file operand that does not stay inside
+// the workspace. A resolution error on a symlink is an escape.
+func filterOperandEscapes(argv []string, cwd, workspace string) bool {
+	files, parsed := filterFileOperands(argv)
+	if !parsed {
+		return true
+	}
+	for _, p := range files {
+		if !operandInside(p, cwd, workspace) {
+			return true
+		}
+	}
+	return false
+}
+
+// operandInside reports whether a file operand stays inside workspace.
+// The spelled path is checked first. The target is then resolved with
+// EvalSymlinks and checked the same way. A missing ordinary file whose
+// spelled path is inside stays inside. A symlink that does not resolve
+// does not.
+func operandInside(path, cwd, workspace string) bool {
+	if path == "-" {
+		return true
+	}
+	if path == "" || strings.ContainsRune(path, 0) || workspace == "" {
+		return false
+	}
+	abs := hostAbs(path, cwd, workspace)
+	if abs == "" || !workspaceInside(abs, workspace) {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		if operandHasSymlink(abs) {
+			return false
+		}
+		return true
+	}
+	ws := workspace
+	if resolved, rerr := filepath.EvalSymlinks(workspace); rerr == nil {
+		ws = resolved
+	}
+	return workspaceInside(real, ws)
+}
+
+// operandHasSymlink reports a symlink on the spelled path. A missing
+// component stops the walk: that component is not a symlink.
+func operandHasSymlink(abs string) bool {
+	if abs == "" || !filepath.IsAbs(abs) {
+		return false
+	}
+	cur := string(filepath.Separator)
+	for _, name := range strings.Split(abs, string(filepath.Separator)) {
+		if name == "" || name == "." {
+			continue
+		}
+		cur = filepath.Join(cur, name)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func isFilter(base string) bool {

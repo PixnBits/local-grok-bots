@@ -475,7 +475,128 @@ func ghRepos(argv []string) (repos []string, ok bool) {
 	return repos, true
 }
 
+// filterIO is the output grammar for one stdin filter or read-only
+// command. outAt is the first positional that is an output file.
+// A negative outAt means no positional is an output file. outFlags are
+// options that name an output file. fileAt is the first positional that
+// is a file operand. A negative fileAt means the positionals are not files.
+type filterIO struct {
+	outAt    int
+	outFlags string
+	fileAt   int
+}
+
+func filterGrammar(base string) (filterIO, bool) {
+	g, ok := map[string]filterIO{
+		"head":     {outAt: -1, fileAt: 0},
+		"tail":     {outAt: -1, fileAt: 0},
+		"wc":       {outAt: -1, fileAt: 0},
+		"sort":     {outAt: -1, fileAt: 0, outFlags: "-o --output -T --temporary-directory"},
+		"uniq":     {outAt: 1, fileAt: 0},
+		"cut":      {outAt: -1, fileAt: 0},
+		"grep":     {outAt: -1, fileAt: 1},
+		"jq":       {outAt: -1, fileAt: 1},
+		"sed":      {outAt: -1, fileAt: -1, outFlags: "-i --in-place"},
+		"tr":       {outAt: -1, fileAt: -1},
+		"nl":       {outAt: -1, fileAt: -1},
+		"column":   {outAt: -1, fileAt: -1},
+		"basename": {outAt: -1, fileAt: -1},
+		"dirname":  {outAt: -1, fileAt: -1},
+		"tac":      {outAt: -1, fileAt: -1},
+		"rev":      {outAt: -1, fileAt: -1},
+		"paste":    {outAt: -1, fileAt: -1},
+		"fold":     {outAt: -1, fileAt: -1},
+		"expand":   {outAt: -1, fileAt: -1},
+		"cat":      {outAt: -1, fileAt: -1},
+		"ls":       {outAt: -1, fileAt: -1},
+		"rg":       {outAt: -1, fileAt: -1},
+		"find":     {outAt: -1, fileAt: -1, outFlags: "-fprint -fprintf -fls -fprint0"},
+	}[base]
+	return g, ok
+}
+
+func filterOutputAt(base string) (int, bool) {
+	g, ok := filterGrammar(base)
+	if !ok || g.outAt < 0 {
+		return 0, false
+	}
+	return g.outAt, true
+}
+
+func filterOutFlags(base string) string {
+	g, ok := filterGrammar(base)
+	if !ok {
+		return ""
+	}
+	return g.outFlags
+}
+
+// filterArgv is the stdin-filter allow. An output positional or an
+// output flag is not part of that allow.
 func filterArgv(argv []string) bool {
+	if !filterShape(argv) {
+		return false
+	}
+	if len(argv) == 0 {
+		return false
+	}
+	base := baseName(argv[0])
+	rest := argv[1:]
+	if filterOutputFlag(rest, filterOutFlags(base)) {
+		return false
+	}
+	if at, limited := filterOutputAt(base); limited {
+		pos, parsed := filterPositionals(base, rest)
+		if !parsed || len(pos) > at {
+			return false
+		}
+	}
+	return true
+}
+
+// filterOutputArgv reports an output positional or an output flag.
+// The model-allow check uses it even when the command is otherwise eligible.
+func filterOutputArgv(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	base := baseName(argv[0])
+	rest := argv[1:]
+	if filterOutputFlag(rest, filterOutFlags(base)) {
+		return true
+	}
+	at, limited := filterOutputAt(base)
+	if !limited {
+		return false
+	}
+	pos, parsed := filterPositionals(base, rest)
+	return parsed && len(pos) > at
+}
+
+func filterOutputFlag(rest []string, flags string) bool {
+	if flags == "" {
+		return false
+	}
+	names := map[string]struct{}{}
+	for _, s := range strings.Fields(flags) {
+		names[s] = struct{}{}
+	}
+	for _, a := range rest {
+		if a == "--" {
+			break
+		}
+		if _, ok := names[a]; ok {
+			return true
+		}
+		name, _, _ := splitFlag(a)
+		if _, ok := names[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func filterShape(argv []string) bool {
 	if len(argv) == 0 {
 		return false
 	}
@@ -489,7 +610,7 @@ func filterArgv(argv []string) bool {
 		_, ok := fs("-l -w -c -m -L --lines --words --bytes --chars --max-line-length", "").ok(rest)
 		return ok && len(pathTokens(rest)) == 0
 	case "sort":
-		f := fs("-u -r -n -h -V -s --stable -z --zero-terminated -b --ignore-leading-blanks", "-k --key -t --field-separator")
+		f := fs("-u -r -n -h -V -s --stable -z --zero-terminated -b --ignore-leading-blanks", "-k --key -t --field-separator -o --output -T --temporary-directory")
 		pos, ok := f.ok(rest)
 		return ok && len(pathTokens(pos)) == 0
 	case "uniq":
@@ -622,6 +743,11 @@ func sedPrintShape(argv []string) (file string, hasFile, ok bool) {
 }
 
 func headTailOK(rest []string) bool {
+	pos, ok := headTailPos(rest)
+	return ok && len(pathTokens(pos)) == 0
+}
+
+func headTailPos(rest []string) ([]string, bool) {
 	f := fs("-q --quiet -z --zero-terminated", "-n --lines -c --bytes")
 	f.nums = true
 	// GNU head and tail accept -10 as -n 10. The shared flag parser
@@ -630,7 +756,7 @@ func headTailOK(rest []string) bool {
 	expanded := make([]string, 0, len(rest))
 	for _, a := range rest {
 		if a == "-f" || a == "--follow" || strings.HasPrefix(a, "--follow") {
-			return false
+			return nil, false
 		}
 		if numFlag(a) {
 			expanded = append(expanded, "-n", a[1:])
@@ -638,8 +764,78 @@ func headTailOK(rest []string) bool {
 		}
 		expanded = append(expanded, a)
 	}
-	pos, ok := f.ok(expanded)
-	return ok && len(pathTokens(pos)) == 0
+	return f.ok(expanded)
+}
+
+// filterPositionals returns the positional operands of a filter command.
+// ok is false when the flags are not the allowlisted shape.
+func filterPositionals(base string, rest []string) ([]string, bool) {
+	switch base {
+	case "head", "tail":
+		return headTailPos(rest)
+	case "wc":
+		return fs("-l -w -c -m -L --lines --words --bytes --chars --max-line-length", "").ok(rest)
+	case "sort":
+		return fs("-u -r -n -h -V -s --stable -z --zero-terminated -b --ignore-leading-blanks", "-k --key -t --field-separator -o --output -T --temporary-directory").ok(rest)
+	case "uniq":
+		return fs("-c -d -u -i -z", "-w --check-chars -f --skip-fields -s --skip-chars").ok(rest)
+	case "cut":
+		return fs("-s --only-delimited", "-f --fields -d --delimiter -c --characters -b --bytes").ok(rest)
+	case "grep":
+		if !grepFlagsOK(rest) {
+			return nil, false
+		}
+		return fs("-n -i -E -F -w -x -v -c -l -o -H -h --line-number --ignore-case --extended-regexp --fixed-strings --word-regexp --line-regexp --invert-match --count --files-with-matches --only-matching", "-e --regexp -m --max-count").ok(rest)
+	case "jq":
+		if !jqFlagsOK(rest) {
+			return nil, false
+		}
+		return fs("-r -c -e -n -M -a -s -S --raw-output --compact-output --exit-status --null-input --monochrome-output --ascii-output --slurp --sort-keys", "").ok(rest)
+	default:
+		return nil, true
+	}
+}
+
+// filterFileOperands returns file operands of a filter command.
+// parsed is false when the flags are not the allowlisted shape.
+func filterFileOperands(argv []string) ([]string, bool) {
+	if len(argv) == 0 {
+		return nil, true
+	}
+	base := baseName(argv[0])
+	g, ok := filterGrammar(base)
+	if !ok || g.fileAt < 0 {
+		return nil, true
+	}
+	pos, parsed := filterPositionals(base, argv[1:])
+	if !parsed {
+		return nil, false
+	}
+	at := g.fileAt
+	if base == "grep" && grepHasPatternOpt(argv[1:]) {
+		at = 0
+	}
+	if at >= len(pos) {
+		return nil, true
+	}
+	var files []string
+	for _, p := range pos[at:] {
+		if p == "-" {
+			continue
+		}
+		files = append(files, p)
+	}
+	return files, true
+}
+
+func grepHasPatternOpt(rest []string) bool {
+	for _, a := range rest {
+		name, _, _ := splitFlag(a)
+		if name == "-e" || name == "--regexp" {
+			return true
+		}
+	}
+	return false
 }
 
 func grepFlagsOK(rest []string) bool {

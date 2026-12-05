@@ -720,10 +720,16 @@ is a commit, and a bare diff or a bare show asks. Print-only `sed` is
 sed form asks. Stdin filters with no file operand are `head`, `tail`,
 `wc`, `sort`, `uniq`, `cut`, `grep`, `jq`, `tr`, `nl`, `column`,
 `basename`, `dirname`, `tac`, `rev`, `paste`, `fold`, `expand`, and
-`cat -n`. `tr` takes one or two sets and no path. `gh`, git push,
+`cat -n`. A positional the command uses as an output file asks. The
+second operand of `uniq` is that output. An output flag asks, including
+`sort -o`, `sort --output`, and `sort --temporary-directory`. `sed -i`
+and `find -fprint` ask. `tr` takes one or two sets and no path. `gh`, git push,
 `go test`, interpreters, network commands, and writes are not in the
 set. A path outside the workspace asks. `/work` and `/work/...` are the
-bot workspace. A symlink that resolves outside asks. One leading
+bot workspace. A file operand, including a bare name, is resolved before
+that check. A symlink whose target is outside the workspace asks. A
+missing ordinary file whose spelled path is inside stays a read. A
+symlink that does not resolve asks. One leading
 `cd /work` or `cd /work/<sub>` joined by `&&` is peeled, and every
 remaining part must be in the set. A pipe is allowed only when every
 part is in the set. A protected or secret path in any part asks. The
