@@ -311,8 +311,9 @@ func (a *App) githubReadProxy(ready ghReady, denyAction string) (*github.Proxy, 
 	return px, "", nil
 }
 
-// githubApproval asks the permission broker. A missing broker, a timeout, a
-// cancel, or an empty outcome is an error so the caller can fail closed.
+// githubApproval asks the permission broker. A missing broker, a cancel, a
+// timeout source, or an empty outcome is an error so the caller can fail
+// closed. prompt_timeout does not produce that timeout source.
 func (a *App) githubApproval(ctx context.Context, pol policy.Policy, req permission.Request) (permission.Outcome, error) {
 	if a == nil || a.perm == nil {
 		return permission.Outcome{}, errGitHubBroker

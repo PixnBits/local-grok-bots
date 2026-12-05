@@ -69,7 +69,7 @@ func (b *Bus) Publish(runID, event string, payload any) {
 }
 
 func permissionFrame(event string) bool {
-	return event == "permission_request" || event == "permission_decision"
+	return event == "permission_request" || event == "permission_decision" || event == "permission_reminder"
 }
 
 func (b *Bus) Subscribe(runID string) ([]frame, chan frame) {

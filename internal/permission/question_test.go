@@ -55,8 +55,12 @@ func TestAskUserQuestionIsNeverAutoAllowed(t *testing.T) {
 		pol := bypass
 		pol.PromptTimeout = 20 * time.Millisecond
 		out := b.Evaluate(context.Background(), pol, req)
-		if out.Source != "timeout" || out.Decision != Deny || out.Message != "The user did not answer the question (timeout)." {
+		if out.Source != "timeout" || out.Decision != NoAnswer || out.Behavior != "allow" || out.Message != "The user did not answer the question (no answer)." {
 			t.Fatalf("%+v", out)
+		}
+		raw, _ := json.Marshal(out.UpdatedInput["answers"])
+		if string(raw) != `{}` {
+			t.Fatalf("answers %s", raw)
 		}
 	})
 	t.Run("other case is not a question", func(t *testing.T) {
@@ -249,8 +253,12 @@ func TestQuestionTimeoutAndFreeText(t *testing.T) {
 	out := b.Evaluate(context.Background(), policy.Permission{UIPrompts: true, PromptTimeout: 30 * time.Millisecond}, Request{
 		RunID: "run", BotID: "bot", Tool: "AskUserQuestion", Args: sampleQuestion(false),
 	})
-	if out.Source != "timeout" || out.Message != "The user did not answer the question (timeout)." || out.UpdatedInput != nil {
+	if out.Source != "timeout" || out.Decision != NoAnswer || out.Behavior != "allow" || out.Message != "The user did not answer the question (no answer)." {
 		t.Fatalf("%+v", out)
+	}
+	rawAnswers, _ := json.Marshal(out.UpdatedInput["answers"])
+	if string(rawAnswers) != `{}` {
+		t.Fatalf("answers %s input %#v", rawAnswers, out.UpdatedInput)
 	}
 
 	b = New(Options{UIPresent: func(string) bool { return true }})

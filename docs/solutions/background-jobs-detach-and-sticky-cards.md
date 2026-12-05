@@ -1,8 +1,8 @@
 # Background jobs detach from the tool context
 
-A background shell uses the app context, not the tool context. Returning from `run_shell` must not cancel it. The shell-cap timer detaches into a job only when it fires at push depth 0 and the cap has not already fired during a push. A cap that fires while a push is in flight still trims; when the push ends, the rest of the command is killed rather than adopted.
+A background shell uses the app context, not the tool context. Returning from `run_shell` must not cancel it. The shell-cap timer detaches into a job only when it fires at push depth 0 and the cap has not already fired during a push. A cap that fires while a push is in flight still trims. When other shell work is running, that cap ends the command and does not cancel the push handler, so a background push does not extend the shell and the card is not denied for age. A foreground push is left to finish; the rest of the command is then capped rather than adopted.
 
-A mid-job permbroker card is Sticky: it is not staged, and approve does not mint a once-token. The git-push permission card for that job sets Persist, so the prompt timeout is not armed. Foreground cards keep the timeout and the once-token.
+A mid-job permbroker card is Sticky: it is not staged, and approve does not mint a once-token. The git-push permission card for that job sets Persist so the page keeps it. Foreground cards stay pending the same way: `prompt_timeout` reminds once and does not deny. The once-token is unchanged.
 
 The log is a regular file at `.lgb/jobs/<id>.log`. `read_file` needs no special case. Two jobs on one bot still share one shell plan and one GitHub read-socket slot. The last job overwrites the slot, and clear removes it only when the stored socket is still that job's.
 

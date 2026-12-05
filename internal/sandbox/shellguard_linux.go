@@ -159,6 +159,75 @@ func (g *ShellGuard) Trim() bool {
 	return signalled
 }
 
+// Kill ends the jail root and its descendants. Signals use the pidfd
+// captured when the root was noted. Nothing is sent when that pidfd is
+// missing or not live, or when the root is not a process. The push handler
+// keeps its own context: a shell cap must stop the command without
+// cancelling that handler.
+func (g *ShellGuard) Kill() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	root := g.root
+	var rootDup int
+	rootDupOK := false
+	if root > 1 && g.rootFD.open {
+		if d, err := dupPidfd(g.rootFD.n); err == nil {
+			rootDup = d
+			rootDupOK = true
+		}
+	}
+	parentOf := g.parentOf
+	childrenOf := g.childrenOf
+	onRefused := g.OnRefused
+	g.mu.Unlock()
+	if rootDupOK {
+		defer closePidfd(rootDup)
+	}
+	if root <= 1 || !rootDupOK || pidfdLive(rootDup) != nil {
+		return
+	}
+	if parentOf == nil {
+		parentOf = parentPID
+	}
+	if childrenOf == nil {
+		childrenOf = procChildren
+	}
+	refuse := func(pid int, reason string) {
+		if onRefused != nil {
+			onRefused(pid, reason)
+		}
+	}
+	// Children first, so a parent's exit cannot break the walk used to
+	// check that a descendant still belongs to this jail.
+	for _, pid := range descendantsPostOrder(root, childrenOf()) {
+		signalDescendant(pid, unix.SIGKILL, root, rootDup, true, parentOf, refuse)
+	}
+	if pidfdLive(rootDup) != nil {
+		return
+	}
+	_ = pidfdSignal(rootDup, unix.SIGKILL)
+}
+
+func descendantsPostOrder(root int, kids map[int][]int) []int {
+	var order []int
+	seen := map[int]bool{root: true}
+	var walk func(int)
+	walk = func(pid int) {
+		for _, child := range kids[pid] {
+			if child <= 1 || seen[child] {
+				continue
+			}
+			seen[child] = true
+			walk(child)
+			order = append(order, child)
+		}
+	}
+	walk(root)
+	return order
+}
+
 func signalDescendant(pid int, sig unix.Signal, root, rootFD int, rootOK bool, parentOf func(int) int, refuse func(int, string)) bool {
 	fd, err := openPidfd(pid)
 	if err != nil {

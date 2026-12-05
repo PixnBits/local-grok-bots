@@ -159,7 +159,8 @@ func (a *App) handleGitPush(pctx, parent context.Context, bot store.Bot, gate *g
 		}
 		cancel = func() {}
 	} else {
-		ectx, cancel = context.WithTimeout(parent, turnPol.EffectivePromptTimeout())
+		// prompt_timeout reminds. It must not cancel a foreground card.
+		ectx, cancel = context.WithCancel(parent)
 	}
 	defer cancel()
 	stop := context.AfterFunc(pctx, cancel)
@@ -193,6 +194,10 @@ func (a *App) handleGitPush(pctx, parent context.Context, bot store.Bot, gate *g
 			reason = "prompts disabled"
 		}
 		return a.pushDenied(bot, owner, repo, claimedFrom, reason)
+	}
+	// The command has to still be connected. An ended command does not send.
+	if !sandbox.PushClientOpen(pctx) {
+		return a.pushDenied(bot, owner, repo, claimedFrom, "command ended")
 	}
 	if !held.stable() {
 		return a.pushDenied(bot, owner, repo, claimedFrom, "mirror")

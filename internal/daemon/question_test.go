@@ -30,10 +30,11 @@ const (
 	qMultiUpdated  = `{"answers":{"Which libraries?":"Go, Rust"},"questions":[` + qLibs + `]}`
 	qFreeUpdated   = `{"answers":{"Which library?":"my own pick"},"questions":[` + qLib + `]}`
 
-	qAllowSingle = `{"behavior":"allow","updatedInput":` + qSingleUpdated + `}`
-	qAllowMulti  = `{"behavior":"allow","updatedInput":` + qMultiUpdated + `}`
-	qAllowFree   = `{"behavior":"allow","updatedInput":` + qFreeUpdated + `}`
-	qDenyTimeout = `{"behavior":"deny","message":"The user did not answer the question (timeout)."}`
+	qAllowSingle     = `{"behavior":"allow","updatedInput":` + qSingleUpdated + `}`
+	qAllowMulti      = `{"behavior":"allow","updatedInput":` + qMultiUpdated + `}`
+	qAllowFree       = `{"behavior":"allow","updatedInput":` + qFreeUpdated + `}`
+	qNoAnswerUpdated = `{"answers":{},"questions":[` + qLib + `]}`
+	qAllowNoAnswer   = `{"behavior":"allow","updatedInput":` + qNoAnswerUpdated + `}`
 )
 
 func TestAskUserQuestionTransports(t *testing.T) {
@@ -57,11 +58,11 @@ func TestAskUserQuestionTransports(t *testing.T) {
 		{name: "single", transport: policy.TransportMCP, mode: "question", input: qSingleIn, answers: map[string]string{"Which library?": "Go"}, want: qAllowSingle, timeout: 20 * time.Second, auth: true, answered: 1, source: "ui", decision: "answer"},
 		{name: "multi", transport: policy.TransportMCP, mode: "question", input: qMultiIn, answers: map[string]string{"Which libraries?": "Go, Rust"}, want: qAllowMulti, timeout: 20 * time.Second, answered: 1, source: "ui", decision: "answer"},
 		{name: "free", transport: policy.TransportMCP, mode: "question", input: qSingleIn, answers: map[string]string{"Which library?": "my own pick"}, want: qAllowFree, timeout: 20 * time.Second, answered: 1, source: "ui", decision: "answer"},
-		{name: "timeout", transport: policy.TransportMCP, mode: "question-timeout", input: qSingleIn, want: qDenyTimeout, timeout: 400 * time.Millisecond, answered: 0, source: "timeout", decision: "deny"},
+		{name: "timeout", transport: policy.TransportMCP, mode: "question-timeout", input: qSingleIn, want: qAllowNoAnswer, timeout: 400 * time.Millisecond, answered: 0, source: "timeout", decision: "no_answer"},
 		{name: "single", transport: policy.TransportStreamControl, mode: "question", input: qSingleIn, answers: map[string]string{"Which library?": "Go"}, want: qAllowSingle, timeout: 20 * time.Second, auth: true, answered: 1, source: "ui", decision: "answer"},
 		{name: "multi", transport: policy.TransportStreamControl, mode: "question", input: qMultiIn, answers: map[string]string{"Which libraries?": "Go, Rust"}, want: qAllowMulti, timeout: 20 * time.Second, answered: 1, source: "ui", decision: "answer"},
 		{name: "free", transport: policy.TransportStreamControl, mode: "question", input: qSingleIn, answers: map[string]string{"Which library?": "my own pick"}, want: qAllowFree, timeout: 20 * time.Second, answered: 1, source: "ui", decision: "answer"},
-		{name: "timeout", transport: policy.TransportStreamControl, mode: "question-timeout", input: qSingleIn, want: qDenyTimeout, timeout: 400 * time.Millisecond, answered: 0, source: "timeout", decision: "deny"},
+		{name: "timeout", transport: policy.TransportStreamControl, mode: "question-timeout", input: qSingleIn, want: qAllowNoAnswer, timeout: 400 * time.Millisecond, answered: 0, source: "timeout", decision: "no_answer"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.transport+"/"+tc.name, func(t *testing.T) {

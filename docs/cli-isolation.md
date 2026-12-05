@@ -74,14 +74,16 @@ value fail-closes like any other parse error. The error names that key.
 turn_timeout = "2h"
 # Kill a CLI turn that produced no output (tokens, tool calls, results,
 # decisions) and got no user message for this long. A turn waiting on a
-# permission card is never idle-killed; prompt_timeout governs it.
+# permission card is never idle-killed. prompt_timeout only reminds.
 idle_timeout_minutes = 30
 # max_turn_timeout = "4h"          # managed only
 
 [cli.permission]
-# How long a permission or AskUserQuestion card waits, with or without a
-# page open. Expiry denies (source timeout). Default 10m. With the mcp
-# transport the daemon sets MCP_TOOL_TIMEOUT for Claude to this plus 1m.
+# Reminder interval for a still-pending permission card, and how long an
+# AskUserQuestion card waits before it resolves as no answer. Default 10m.
+# It does not deny a permission card. With the mcp transport the daemon
+# sets MCP_TOOL_TIMEOUT from the turn timeout plus 1m, so the client does
+# not abandon the tool call at the reminder.
 prompt_timeout = "10m"
 # max_prompt_timeout = "30m"       # managed only
 
@@ -835,7 +837,7 @@ and a description) is a deny, rule `malformed`, with no card.
 `permission_request` carries `kind: "question"` and the validated questions.
 Question text is redacted with the usual redactor; `multiSelect` stays a
 boolean. The page shows a header chip, the question, radios or checkboxes
-with their descriptions, an Other text field, Submit, Skip, and the countdown.
+with their descriptions, an Other text field, Submit, Skip, and how long the card has been waiting.
 Submit posts `{"decision":"answer","answers":{<question text>: <value>}}`.
 Skip posts `{"decision":"deny"}`. The decision stays a UI deny; Claude's message uses the reason word `skipped`. Text is set with `textContent`.
 
@@ -849,7 +851,8 @@ itself contains `", "` is kept whole). Optional `annotations` (`preview`, `notes
 question text, are copied into `updatedInput` only when the client sent some.
 
 Both transports return the same body. Allow is `{"behavior":"allow","updatedInput":{...original input, answers}}`.
-A Skip, a timeout, `no_ui`, or a cancel that writes a response is
+A question that reaches `prompt_timeout` is no answer, not a tool deny: `{"behavior":"allow","updatedInput":{...original input, "answers":{}}}`. The broker message is `The user did not answer the question (no answer).`
+A Skip, `no_ui`, or a cancel that writes a response is
 `{"behavior":"deny","message":"The user did not answer the question (<reason>)."}`.
 A hook or policy deny keeps the ordinary deny message. `stream_control`'s
 `control_cancel_request` still writes no response. A daemon restart drops the

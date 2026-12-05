@@ -234,8 +234,9 @@ func TestRunNoticeText(t *testing.T) {
 	}
 }
 
-// A turn blocked on an approval is not idle-killed; the prompt timeout
-// governs it. Without the pending request the same turn is killed.
+// A turn blocked on an approval is not idle-killed. The card stays pending
+// until it is answered or the run context is cancelled. Without the pending
+// request the same turn is killed.
 func TestIdleKillSkipsPendingApproval(t *testing.T) {
 	app := newApp(t, t.TempDir(), nil)
 	app.rtMu.Lock()

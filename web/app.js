@@ -1777,11 +1777,16 @@ function clearPermissionCards() {
   for (const id of drop) permCards.delete(id);
 }
 
-function mmss(left) {
-  const s = Math.max(0, left | 0);
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return m + ":" + (r < 10 ? "0" : "") + r;
+function cardAgeText(sinceMs) {
+  if (typeof sinceMs !== "number" || Number.isNaN(sinceMs)) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - sinceMs) / 1000));
+  if (sec < 60) return "waiting " + sec + "s";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return "waiting " + min + " min";
+  const hr = Math.floor(min / 60);
+  const rem = min % 60;
+  if (rem === 0) return "waiting " + hr + " h";
+  return "waiting " + hr + " h " + rem + " min";
 }
 function addKV(parent, k, v) {
   const row = el("div", "kv");
@@ -1879,7 +1884,7 @@ function fillCardBody(body, payload) {
     else if (tool === "create_comment") body.append(el("div", "card-note", "Every comment asks. Nothing is sent to GitHub until you allow it."));
     else body.append(el("div", "card-note", "Every pull request asks. Nothing is sent to GitHub until you allow it."));
   } else if (tool === "Bash") {
-    body.append(el("div", "card-note", "Denied automatically when the timer runs out."));
+    body.append(el("div", "card-note", "Stays until you answer or the run ends."));
   }
   const argsPre = el("pre", "perm-args");
   argsPre.textContent = permissionArgsText(payload ? payload.arguments : "");
@@ -1997,39 +2002,24 @@ function showPermissionRequest(payload, runId) {
   if (typeof card.scrollIntoView === "function") {
     try { card.scrollIntoView({ block: "nearest" }); } catch (e) {}
   }
-  const deadline = Date.parse(payload.deadline || "");
+  const sinceRaw = payload && (payload.pending_since || payload.created_at) || "";
+  const since = Date.parse(sinceRaw);
   const rec = {
     card, count, actions, outcome, errLine, inputs, groups, record, digits, barI, announceEl,
     timer: 0, expire: 0, settled: false, server: false, pending: false,
     tool: toolName, args: payload && payload.arguments, runId: run, reqId: id,
-    persistent: !!(payload && payload.persistent === true),
-    prevLeft: null, initialLeft: null
+    persistent: !!(payload && payload.persistent === true)
   };
   permCards.set(id, rec);
-  const paint = (maySettle) => {
+  const paint = () => {
     const cur = permCards.get(id);
     if (!cur || cur.server) return;
-    if (Number.isNaN(deadline)) {
-      cur.count.textContent = "";
-      return;
-    }
-    const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    cur.count.textContent = left >= 60 ? Math.floor(left / 60) + "m " + (left % 60) + "s" : left + "s";
-    if (cur.initialLeft == null) cur.initialLeft = left;
-    if (cur.digits) cur.digits.textContent = mmss(left);
-    const total = cur.initialLeft > 0 ? cur.initialLeft : left;
-    if (cur.barI && cur.barI.style) {
-      const pct = total > 0 ? Math.max(0, Math.min(100, (left / total) * 100)) : 0;
-      cur.barI.style.width = pct + "%";
-    }
-    const spoken = (typeof countdownAnnounce === "function") ? countdownAnnounce(cur.prevLeft, left) : "";
-    cur.prevLeft = left;
-    if (spoken && cur.announceEl) cur.announceEl.textContent = spoken;
-    if (maySettle && left <= 0) settlePermission(id, "deny", "timeout", false);
+    const text = cardAgeText(since);
+    cur.count.textContent = text;
+    if (cur.digits) cur.digits.textContent = text;
   };
-  paint(false);
-  rec.timer = setInterval(() => paint(true), 250);
-  if (!Number.isNaN(deadline)) rec.expire = setTimeout(() => paint(true), Math.max(0, deadline - Date.now()));
+  paint();
+  rec.timer = setInterval(paint, 1000);
   if (typeof setWorking === "function" && typeof state !== "undefined" && state.streaming) setWorking(true);
   return rec;
 }
@@ -2145,7 +2135,7 @@ function fillCardRecord(rec, decision, source) {
   const kind = (typeof recordKind === "function") ? recordKind(decision, source) : "";
   const toolLabel = (typeof toolCallLabel === "function") ? toolCallLabel(rec.tool, rec.args) : (rec.tool || "");
   const timeLabel = (typeof clockLabel === "function") ? clockLabel(new Date()) : "";
-  const duration = (typeof durationLabel === "function") ? durationLabel(rec.initialLeft || 0) : "";
+  const duration = "";
   const text = (typeof cardRecordText === "function") ? cardRecordText({ kind: kind, toolLabel: toolLabel, timeLabel: timeLabel, duration: duration }) : "";
   rec.record.textContent = text;
   if (kind && typeof rememberCardRecord === "function") rememberCardRecord(rec, kind, toolLabel, timeLabel, duration);
@@ -2164,6 +2154,18 @@ function settlePermission(id, decision, source, fromServer) {
   rec.outcome.textContent = (decision || "deny") + " (" + (source || "") + ")";
   fillCardRecord(rec, decision, source);
   if (typeof setWorking === "function") setWorking(!!(typeof state !== "undefined" && state.streaming));
+}
+
+function remindPermission(payload) {
+  if (!payload) return;
+  const id = payload.id ? String(payload.id) : "";
+  const rec = id ? permCards.get(id) : null;
+  const text = rec && rec.count && rec.count.textContent ? rec.count.textContent : "Still waiting for an answer";
+  if (rec && rec.announceEl) rec.announceEl.textContent = text;
+  if (typeof announce === "function") announce(text);
+  if (typeof document === "undefined" || !document.hidden) return;
+  if (typeof Notification !== "function" || Notification.permission !== "granted") return;
+  try { new Notification("Still waiting for an answer", { body: text, tag: id || "permission" }); } catch (e) {}
 }
 
 function showPermissionDecision(payload) {
@@ -2536,6 +2538,8 @@ async function follow(runId) {
         } else if (event === "permission_decision") {
           showPermissionDecision(payload);
           if (!state.stop || state.stop.phase !== "stopping") setWorking(!!state.streaming);
+        } else if (event === "permission_reminder") {
+          if (typeof remindPermission === "function") remindPermission(payload);
         } else if (event === "done" || event === "error" || event === "timeout") {
           const status = event === "error" ? "error" : (event === "timeout" ? "timeout" : (payload.status || ""));
           if (event === "timeout" && payload.run_id) state.timeoutRunId = String(payload.run_id);
@@ -5504,7 +5508,7 @@ function recordKind(decision, source) {
   const src = source || "";
   const dec = decision || "";
   if (src === "cancel") return "cancelled";
-  if (src === "timeout") return "expired";
+  if (src === "timeout" && dec !== "no_answer") return "expired";
   if (dec === "allow_session") return "allow_session";
   if (dec === "allow_once" || dec === "allow") return "allow_once";
   if (dec === "deny") return "deny";
@@ -5540,7 +5544,7 @@ function permRecordFields(rec) {
 // Every valid server permission is one record, in created_at order. Equal
 // times keep input order. Each server row absorbs at most one local card with
 // the same key, in card order; that card may fill an empty duration. The
-// countdown lives only on the card. Unmatched local cards follow, once each.
+// age lives only on the card. Unmatched local cards follow, once each.
 function mergeRunRecords(serverRecs, cardRecords, runId, botId) {
   const out = [];
   const open = {};

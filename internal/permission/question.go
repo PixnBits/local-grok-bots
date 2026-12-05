@@ -12,6 +12,11 @@ import (
 // Behavior sent back to Claude is still allow.
 const Answer = "answer"
 
+// NoAnswer is an AskUserQuestion wait that ended with no reply.
+// Behavior sent back to Claude is allow, and UpdatedInput carries an
+// empty answers object so the tool is not treated as approved input.
+const NoAnswer = "no_answer"
+
 // ErrAnswer means the body cannot answer this request. The request stays pending.
 var ErrAnswer = errors.New("invalid permission answer")
 

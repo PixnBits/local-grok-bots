@@ -62,8 +62,9 @@ type Policy struct {
 	// UIPrompts lets a connected UI answer a tool check. Off denies
 	// the check when no earlier rule resolves it.
 	UIPrompts bool
-	// PromptTimeout is how long a UI answer may take. Zero means
-	// DefaultPromptTimeout.
+	// PromptTimeout is the reminder interval for a still-pending permission
+	// card, and how long a question waits before it resolves as no answer.
+	// It does not deny a permission card. Zero means DefaultPromptTimeout.
 	PromptTimeout time.Duration
 	// OllamaRunTimeout bounds a whole Ollama run. Zero means the default.
 	// OllamaModelTimeout is an optional hard cap on one model call. Zero
@@ -134,7 +135,9 @@ type Policy struct {
 	eventMaxSet      bool
 	// Max* are ceilings only managed policy sets. Zero means no ceiling.
 	// The effective timeout is min(setting or default, ceiling).
-	MaxTurnTimeout              time.Duration
+	MaxTurnTimeout time.Duration
+	// MaxPromptTimeout caps the reminder interval. Managed policy only.
+	// Zero means no ceiling. Existing configs keep this key.
 	MaxPromptTimeout            time.Duration
 	MaxOllamaRunTimeout         time.Duration
 	MaxOllamaModelTimeout       time.Duration
@@ -774,7 +777,10 @@ func (p Policy) EffectiveTurnTimeout() time.Duration {
 	return capped(p.TurnTimeout, DefaultTurnTimeout, p.MaxTurnTimeout)
 }
 
-// EffectivePromptTimeout is how long a permission or question card waits.
+// EffectivePromptTimeout is the reminder interval for a permission card and
+// the wait before an unanswered question resolves as no answer. It is
+// cli.permission.prompt_timeout, else DefaultPromptTimeout, capped by
+// managed max_prompt_timeout. It does not deny a permission card.
 func (p Policy) EffectivePromptTimeout() time.Duration {
 	return capped(p.PromptTimeout, DefaultPromptTimeout, p.MaxPromptTimeout)
 }
@@ -1028,7 +1034,8 @@ func (p Policy) EffectiveEventLoopMaxWait() time.Duration {
 }
 
 // Permission returns tool-approval settings. A non-positive prompt timeout
-// is reported as DefaultPromptTimeout; a managed ceiling applies.
+// is reported as DefaultPromptTimeout; a managed ceiling applies. The value
+// is a reminder interval for permission cards and the question wait.
 func (p Policy) Permission() Permission {
 	d := p.EffectivePromptTimeout()
 	return Permission{
