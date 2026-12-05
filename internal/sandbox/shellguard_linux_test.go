@@ -349,6 +349,67 @@ func TestKillEndsJailTree(t *testing.T) {
 	stillRunning(t, outside.Process.Pid)
 }
 
+// startOutlivingRoot starts a process that keeps running after its child
+// exits. exited closes when the root has been reaped.
+func startOutlivingRoot(t *testing.T) (root *exec.Cmd, child int, exited <-chan struct{}) {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", "sleep 120 & echo $!; while :; do sleep 1; done")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(stdout)
+	if !sc.Scan() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("root output: %v", sc.Err())
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(sc.Text()))
+	if err != nil || n <= 1 {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("child pid %q", sc.Text())
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = syscall.Kill(n, syscall.SIGKILL)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	})
+	return cmd, n, done
+}
+
+func TestKillEndsRootThatOutlivesItsChild(t *testing.T) {
+	root, child, exited := startOutlivingRoot(t)
+	if parentPID(child) != root.Process.Pid {
+		t.Fatalf("child parent %d root %d", parentPID(child), root.Process.Pid)
+	}
+	g := &ShellGuard{}
+	defer g.Close()
+	g.noteJail(root.Process.Pid)
+	g.Kill()
+	endedProc(t, child)
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		st, err := procState(root.Process.Pid)
+		t.Fatalf("root pid %d state %q %v", root.Process.Pid, st, err)
+	}
+}
+
 func TestKillNoopWhenRootUnusable(t *testing.T) {
 	victim := startSleep(t)
 	g := &ShellGuard{}
