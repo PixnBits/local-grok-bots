@@ -210,7 +210,8 @@ type Policy struct {
 	DecisionKeepAliveSet   bool
 	// DecisionTimeoutCap clamps DecisionTimeout. Managed policy only.
 	// Zero means there is no cap. A local timeout is at most
-	// DecisionMaxTimeout. A managed timeout is at most
+	// DecisionMaxTimeout. An enabled unset timeout is
+	// DecisionDefaultTimeout. A managed timeout is at most
 	// DecisionManagedMaxTimeout. The cap can only lower that result.
 	DecisionTimeoutCap time.Duration
 	// DecisionLoadTimeout is the cold-start wait for one Ollama chat
@@ -1670,7 +1671,7 @@ func (p *Policy) applyDecisionModel(doc *decisionModelDoc, trusted bool) error {
 		return err
 	}
 	if p.DecisionEnabled && p.DecisionTimeout <= 0 {
-		p.DecisionTimeout = permbroker.DecisionMaxTimeout
+		p.DecisionTimeout = permbroker.DecisionDefaultTimeout
 	}
 	max := permbroker.DecisionMaxTimeout
 	if trusted {
