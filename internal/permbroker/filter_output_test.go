@@ -120,6 +120,7 @@ func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(ws, "missing-target"), filepath.Join(ws, "link-dangling")); err != nil {
 		t.Fatal(err)
 	}
+	mustDirlink(t, ws)
 	ask := []string{
 		"sort link-passwd",
 		"uniq link-passwd",
@@ -136,6 +137,14 @@ func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 		"cat f | wc link-passwd",
 		"sort link-dangling",
 		"uniq link-dangling",
+	}
+	for _, row := range []struct{ name, cmd string }{
+		{"dirlink_dotdot_outside", "cat dirlink/../outside"},
+		{"dirlink_dotdot_missing", "head dirlink/../missing"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			wantReadonlyAsk(t, e, ws, row.cmd)
+		})
 	}
 	for _, cmd := range ask {
 		t.Run(cmd, func(t *testing.T) {
@@ -154,5 +163,29 @@ func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 		t.Run(cmd, func(t *testing.T) {
 			wantReadonlyAllow(t, e, ws, cmd)
 		})
+	}
+}
+
+func TestDecisionModel_FilterDotDotAsks(t *testing.T) {
+	dm, _ := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
+	e, ws := readonlyEngine(t, false)
+	mustDirlink(t, ws)
+	e.SetDecisionModel(dm, true)
+	d := readonlyEval(e, ws, "cat dirlink/../outside")
+	if d.Verdict == VerdictAllow {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func mustDirlink(t *testing.T, ws string) {
+	t.Helper()
+	parent := t.TempDir()
+	inner := filepath.Join(parent, "inner")
+	if err := os.Mkdir(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(parent, "outside"), "outside\n")
+	if err := os.Symlink(inner, filepath.Join(ws, "dirlink")); err != nil {
+		t.Fatal(err)
 	}
 }

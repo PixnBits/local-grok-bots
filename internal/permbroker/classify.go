@@ -382,8 +382,8 @@ func filterOperandEscapes(argv []string, cwd, workspace string) bool {
 // operandInside reports whether a file operand stays inside workspace.
 // The spelled path is checked first. The target is then resolved with
 // EvalSymlinks and checked the same way. A missing ordinary file whose
-// spelled path is inside stays inside. A symlink that does not resolve
-// does not.
+// spelled path is inside stays inside when that spelling has no ".."
+// component. A symlink that does not resolve does not.
 func operandInside(path, cwd, workspace string) bool {
 	if path == "-" {
 		return true
@@ -400,6 +400,9 @@ func operandInside(path, cwd, workspace string) bool {
 		if operandHasSymlink(abs) {
 			return false
 		}
+		if operandHasDotDot(path) {
+			return false
+		}
 		return true
 	}
 	ws := workspace
@@ -407,6 +410,17 @@ func operandInside(path, cwd, workspace string) bool {
 		ws = resolved
 	}
 	return workspaceInside(real, ws)
+}
+
+// operandHasDotDot reports a ".." component in the spelled operand.
+func operandHasDotDot(path string) bool {
+	path = strings.ReplaceAll(strings.TrimSpace(path), `\`, "/")
+	for _, name := range strings.Split(path, "/") {
+		if name == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // operandHasSymlink reports a symlink on the spelled path. A missing
