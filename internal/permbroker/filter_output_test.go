@@ -109,6 +109,9 @@ func TestCommandMayAllowRejectsFilterOutput(t *testing.T) {
 func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 	e, ws := readonlyEngine(t, true)
 	mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
+	mustWrite(t, filepath.Join(ws, "x"), "x\n")
+	mustWrite(t, filepath.Join(ws, "pf"), "pf\n")
+	mustWrite(t, filepath.Join(ws, "sub", "f"), "sub\n")
 	outside := t.TempDir()
 	mustWrite(t, filepath.Join(outside, "secret"), "secret\n")
 	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(ws, "link-out")); err != nil {
@@ -121,6 +124,8 @@ func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustDirlink(t, ws)
+	mustOutsideDir(t, ws, "symdir")
+	mustOutsideDir(t, ws, "linkdir")
 	ask := []string{
 		"sort link-passwd",
 		"uniq link-passwd",
@@ -141,6 +146,19 @@ func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 	for _, row := range []struct{ name, cmd string }{
 		{"dirlink_dotdot_outside", "cat dirlink/../outside"},
 		{"dirlink_dotdot_missing", "head dirlink/../missing"},
+		{"decoy_dirlink_dotdot_f", "cat dirlink/../f"},
+		{"ls_dirlink_dotdot", "ls dirlink/.."},
+		{"ls_dirlink_dotdot_slash", "ls dirlink/../"},
+		{"find_dirlink_dotdot", "find dirlink/.."},
+		{"dot_dirlink_dotdot_x", "cat ./dirlink/../x"},
+		{"cat_dotdot_x", "cat ../x"},
+		{"symdir_dotdot_cat", "cat symdir/../f"},
+		{"symdir_dotdot_wc", "wc symdir/../f"},
+		{"symdir_dotdot_head", "head symdir/../f"},
+		{"symdir_dotdot_tail", "tail symdir/../f"},
+		{"symdir_dotdot_grep", "grep x symdir/../f"},
+		{"symdir_dotdot_sed", "sed -n 1p symdir/../f"},
+		{"linkdir_dotdot_wc", "wc linkdir/../pf"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			wantReadonlyAsk(t, e, ws, row.cmd)
@@ -157,6 +175,8 @@ func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 		"wc f",
 		"cut -f1 f",
 		"head f",
+		"cat f",
+		"cat sub/f",
 		"cat f | sort",
 		"cat f | wc",
 	} {
@@ -167,13 +187,62 @@ func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 }
 
 func TestDecisionModel_FilterDotDotAsks(t *testing.T) {
+	rows := []struct{ name, cmd string }{
+		{"dirlink_dotdot_outside", "cat dirlink/../outside"},
+		{"dirlink_dotdot_missing", "head dirlink/../missing"},
+		{"decoy_dirlink_dotdot_f", "cat dirlink/../f"},
+		{"ls_dirlink_dotdot", "ls dirlink/.."},
+		{"ls_dirlink_dotdot_slash", "ls dirlink/../"},
+		{"find_dirlink_dotdot", "find dirlink/.."},
+		{"dot_dirlink_dotdot_x", "cat ./dirlink/../x"},
+		{"cat_dotdot_x", "cat ../x"},
+		{"symdir_dotdot_cat", "cat symdir/../f"},
+		{"symdir_dotdot_wc", "wc symdir/../f"},
+		{"symdir_dotdot_head", "head symdir/../f"},
+		{"symdir_dotdot_tail", "tail symdir/../f"},
+	}
 	dm, _ := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
 	e, ws := readonlyEngine(t, false)
+	mustWrite(t, filepath.Join(ws, "f"), "alpha\nbeta\n")
+	mustWrite(t, filepath.Join(ws, "x"), "x\n")
 	mustDirlink(t, ws)
+	mustOutsideDir(t, ws, "symdir")
 	e.SetDecisionModel(dm, true)
-	d := readonlyEval(e, ws, "cat dirlink/../outside")
-	if d.Verdict == VerdictAllow {
-		t.Fatalf("%+v", d)
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			d := readonlyEval(e, ws, row.cmd)
+			if d.Verdict == VerdictAllow {
+				t.Fatalf("%s %+v", row.cmd, d)
+			}
+		})
+	}
+}
+
+func TestDecisionModel_FilterSymlinkOperandAsks(t *testing.T) {
+	rows := []string{
+		"sort link-passwd",
+		"uniq link-passwd",
+		"cut -f1 link-passwd",
+	}
+	for _, auto := range []bool{false, true} {
+		for _, cmd := range rows {
+			name := cmd
+			if !auto {
+				name = "noauto " + cmd
+			}
+			t.Run(name, func(t *testing.T) {
+				dm, _ := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
+				e, ws := readonlyEngine(t, auto)
+				if err := os.Symlink("/etc/passwd", filepath.Join(ws, "link-passwd")); err != nil {
+					t.Fatal(err)
+				}
+				e.SetDecisionModel(dm, true)
+				d := readonlyEval(e, ws, cmd)
+				if d.Verdict == VerdictAllow {
+					t.Fatalf("%s %+v", cmd, d)
+				}
+			})
+		}
 	}
 }
 
@@ -186,6 +255,13 @@ func mustDirlink(t *testing.T, ws string) {
 	}
 	mustWrite(t, filepath.Join(parent, "outside"), "outside\n")
 	if err := os.Symlink(inner, filepath.Join(ws, "dirlink")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustOutsideDir(t *testing.T, ws, name string) {
+	t.Helper()
+	if err := os.Symlink(t.TempDir(), filepath.Join(ws, name)); err != nil {
 		t.Fatal(err)
 	}
 }

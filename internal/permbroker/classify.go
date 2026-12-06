@@ -380,6 +380,7 @@ func filterOperandEscapes(argv []string, cwd, workspace string) bool {
 }
 
 // operandInside reports whether a file operand stays inside workspace.
+// A spelled ".." component asks before the path is cleaned or resolved.
 // The spelled path is checked first. The target is then resolved with
 // EvalSymlinks and checked the same way. A missing ordinary file whose
 // spelled path is inside stays inside when that spelling has no ".."
@@ -391,6 +392,9 @@ func operandInside(path, cwd, workspace string) bool {
 	if path == "" || strings.ContainsRune(path, 0) || workspace == "" {
 		return false
 	}
+	if operandHasDotDot(path) {
+		return false
+	}
 	abs := hostAbs(path, cwd, workspace)
 	if abs == "" || !workspaceInside(abs, workspace) {
 		return false
@@ -398,9 +402,6 @@ func operandInside(path, cwd, workspace string) bool {
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		if operandHasSymlink(abs) {
-			return false
-		}
-		if operandHasDotDot(path) {
 			return false
 		}
 		return true
@@ -539,6 +540,9 @@ func pathsLeave(args []string, cwd, workspace string) bool {
 
 func resolvesInside(path, cwd, workspace string) bool {
 	if path == "" || strings.ContainsRune(path, 0) || workspace == "" {
+		return false
+	}
+	if operandHasDotDot(path) {
 		return false
 	}
 	abs := hostAbs(path, cwd, workspace)

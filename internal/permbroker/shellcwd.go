@@ -42,6 +42,11 @@ func ShellCwdAfter(workspace, current, command string) (next string, reject, upd
 	if operand == "-" || strings.ContainsRune(operand, 0) || strings.Contains(operand, "~") {
 		return cur, true, false
 	}
+	// Walk a spelled ".." before Clean. Clean would collapse a symlink
+	// and treat the destination as inside.
+	if operandHasDotDot(operand) && dotDotWalkLeaves(cur, operand, ws) {
+		return cur, true, false
+	}
 	dest := operand
 	if !filepath.IsAbs(operand) {
 		dest = filepath.Join(cur, operand)
@@ -61,6 +66,16 @@ func ShellCwdAfter(workspace, current, command string) (next string, reject, upd
 		return cur, false, false
 	}
 	return real, false, true
+}
+
+// dotDotWalkLeaves reports that the spelled operand walks outside
+// workspace. Each component is followed before ".." is applied.
+func dotDotWalkLeaves(cur, operand, ws string) bool {
+	walked, err := resolveFrom(cur, operand)
+	if err != nil {
+		return true
+	}
+	return !lexicalInside(walked, ws)
 }
 
 // resolveDir reports the real directory at dest.

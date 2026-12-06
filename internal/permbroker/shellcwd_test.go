@@ -90,6 +90,24 @@ func TestResolveDirRejectsMissingLeafUnderEscapingParent(t *testing.T) {
 	}
 }
 
+func TestShellCwdAfterDotDotSymlinkDir(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	inner := filepath.Join(outside, "inner")
+	if err := os.Mkdir(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inner, filepath.Join(ws, "dirlink")); err != nil {
+		t.Fatal(err)
+	}
+	if _, reject, update := ShellCwdAfter(ws, ws, "cd dirlink/.."); !reject || update {
+		t.Fatal("directory symlink with a parent component was allowed")
+	}
+	if _, reject, update := ShellCwdAfter(ws, ws, "cd dirlink/../"); !reject || update {
+		t.Fatal("directory symlink with a trailing parent component was allowed")
+	}
+}
+
 func TestDriftReasonHookOnly(t *testing.T) {
 	stored := []byte("v1\nhooks abc\nrepo-config x\n")
 	hook := []byte("v1\nhooks def\nrepo-config x\n")

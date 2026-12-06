@@ -299,6 +299,10 @@ func ceilingCandRefused(e *Engine, c ceilingCand, cwd, ws, realWS string) bool {
 	if spelled == "" || strings.ContainsRune(spelled, 0) {
 		return true
 	}
+	// A spelled ".." component asks before Clean or symlink resolution.
+	if operandHasDotDot(spelled) {
+		return true
+	}
 	resolved, err := ceilingResolveSpelled(spelled, cwd, ws)
 	if err != nil {
 		return true

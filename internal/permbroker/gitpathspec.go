@@ -16,6 +16,9 @@ func riskyPathspecLexical(p string) bool {
 	if filepath.IsAbs(p) {
 		return true
 	}
+	if operandHasDotDot(p) {
+		return true
+	}
 	c := filepath.Clean(p)
 	if c == "." || c == ".." || c == string(filepath.Separator) {
 		return true

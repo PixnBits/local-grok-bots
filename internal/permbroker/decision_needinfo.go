@@ -96,6 +96,9 @@ func needInfoRel(path, cwd, ws string) (string, bool) {
 	if strings.TrimSpace(ws) == "" || path == "" || strings.ContainsRune(path, 0) {
 		return "", false
 	}
+	if operandHasDotDot(path) {
+		return "", false
+	}
 	abs := hostAbs(path, cwd, ws)
 	if abs == "" || strings.ContainsRune(abs, 0) {
 		return "", false
