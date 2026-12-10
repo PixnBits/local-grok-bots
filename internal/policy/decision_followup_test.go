@@ -19,23 +19,35 @@ model = "small"
 `
 
 func TestDecisionTimeoutTiers(t *testing.T) {
-	// Local can never go past 2s.
+	if permbroker.DecisionDefaultTimeout != 12*time.Second || permbroker.DecisionMaxTimeout != 15*time.Second || permbroker.DecisionManagedMaxTimeout != 60*time.Second {
+		t.Fatalf("tiers default %s local %s managed %s", permbroker.DecisionDefaultTimeout, permbroker.DecisionMaxTimeout, permbroker.DecisionManagedMaxTimeout)
+	}
+	// Enabled and unset is the 12s default, under the 15s local cap.
+	plain := writePolicyFile(t, "plain.toml", followupLocal)
+	p, err := Load(Options{Path: plain})
+	if err != nil || p.DecisionTimeout != permbroker.DecisionDefaultTimeout {
+		t.Fatalf("unset err=%v timeout=%s", err, p.DecisionTimeout)
+	}
+	// A local value between the default and the cap is kept.
+	mid := writePolicyFile(t, "mid.toml", followupLocal+"timeout = \"14s\"\n")
+	p, err = Load(Options{Path: mid})
+	if err != nil || p.DecisionTimeout != 14*time.Second {
+		t.Fatalf("local 14s err=%v timeout=%s", err, p.DecisionTimeout)
+	}
+	// Local can never go past 15s.
 	local := writePolicyFile(t, "local.toml", followupLocal+"timeout = \"30s\"\n")
-	p, err := Load(Options{Path: local})
-	if err != nil || p.DecisionTimeout != 2*time.Second {
+	p, err = Load(Options{Path: local})
+	if err != nil || p.DecisionTimeout != permbroker.DecisionMaxTimeout {
 		t.Fatalf("local 30s err=%v timeout=%s", err, p.DecisionTimeout)
 	}
-	if permbroker.DecisionMaxTimeout != 2*time.Second || permbroker.DecisionManagedMaxTimeout != 60*time.Second {
-		t.Fatalf("tiers %s %s", permbroker.DecisionMaxTimeout, permbroker.DecisionManagedMaxTimeout)
-	}
-	// A local high value plus a high managed cap is still 2s.
+	// A local high value plus a high managed cap is still the local max.
+	// The cap does not raise it.
 	highCap := writePolicyFile(t, "cap.toml", "[cli.permission.decision_model]\ntimeout_cap = \"50s\"\n")
 	p, err = Load(Options{Path: local, ManagedPath: highCap})
-	if err != nil || p.DecisionTimeout != 2*time.Second {
+	if err != nil || p.DecisionTimeout != permbroker.DecisionMaxTimeout {
 		t.Fatalf("local with managed cap err=%v timeout=%s", err, p.DecisionTimeout)
 	}
-	// Managed 30s is honored.
-	plain := writePolicyFile(t, "plain.toml", followupLocal)
+	// Managed 30s is honored. It may sit above the local cap, up to 60s.
 	m30 := writePolicyFile(t, "m30.toml", "[cli.permission.decision_model]\ntimeout = \"30s\"\n")
 	p, err = Load(Options{Path: plain, ManagedPath: m30})
 	if err != nil || p.DecisionTimeout != 30*time.Second {
