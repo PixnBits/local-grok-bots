@@ -36,7 +36,7 @@ func TestThreadStatic(t *testing.T) {
 		"Allowed for session · `",
 		"Denied · `",
 		"Expired · denied after ",
-		"Denied automatically when the timer runs out.",
+		"Stays until you answer or the run ends.",
 		"Every push asks. Session approval does not apply.",
 		"Every pull request asks. Nothing is sent to GitHub until you allow it.",
 		"Every issue asks. Nothing is sent to GitHub until you allow it.",

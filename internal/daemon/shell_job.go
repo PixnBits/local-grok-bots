@@ -125,11 +125,14 @@ func (a *App) execRunShell(ctx context.Context, bot store.Bot, args map[string]a
 	}
 	lease := &shellLease{app: a, botID: current.ID, cancel: runCancel}
 	handed := false
-	defer func() {
-		if !handed {
-			lease.release()
-		}
-	}()
+	// pushDone closes when no push handler is inside OnPush. A shell cap that
+	// ends the command must not release (and cancel) while a handler is still
+	// running: that cancel would deny the card.
+	pushDone := make(chan struct{})
+	var pushDoneOnce sync.Once
+	signalPushDone := func() { pushDoneOnce.Do(func() { close(pushDone) }) }
+	var releaseOnce sync.Once
+	releaseLease := func() { releaseOnce.Do(func() { lease.release() }) }
 
 	guard := &sandbox.ShellGuard{}
 	lease.guard = guard
@@ -152,6 +155,22 @@ func (a *App) execRunShell(ctx context.Context, bot store.Bot, args map[string]a
 	var shellBudget time.Duration
 	var shellLeft time.Duration
 	var resumeShell func(time.Duration)
+	defer func() {
+		if handed {
+			return
+		}
+		timerMu.Lock()
+		livePush := pushDepth > 0 && capHeld
+		timerMu.Unlock()
+		if !livePush {
+			releaseLease()
+			return
+		}
+		go func() {
+			<-pushDone
+			releaseLease()
+		}()
+	}()
 	detach := make(chan struct{})
 	var detachOnce sync.Once
 	signalDetach := func() { detachOnce.Do(func() { close(detach) }) }
@@ -182,6 +201,11 @@ func (a *App) execRunShell(ctx context.Context, bot store.Bot, args map[string]a
 				timerMu.Lock()
 				capHeld = true
 				timerMu.Unlock()
+				// Other shell work was still running. End it at the shell
+				// cap. Kill does not cancel the push handler, so the card
+				// stays pending and a background push does not extend the
+				// command.
+				guard.Kill()
 				return
 			}
 			timerMu.Lock()
@@ -348,16 +372,10 @@ func (a *App) execRunShell(ctx context.Context, bot store.Bot, args map[string]a
 					return
 				}
 				if pushDepth == 0 {
-					if pushTimer != nil {
-						pushTimer.Stop()
-					}
-					d := turnPol.EffectivePromptTimeout() + 15*time.Second
-					pushTimer = time.AfterFunc(d, func() {
-						timerMu.Lock()
-						timerFired = true
-						timerMu.Unlock()
-						shellCancel()
-					})
+					// prompt_timeout must not cancel the shell or deny the
+					// card. A foreground push pauses the shell cap. A
+					// background push does not: the cap still trims and
+					// ends the command. timerFired stays the shell-cap flag.
 					shellLeft = shellBudget - time.Since(shellStart)
 				}
 				pushDepth++
@@ -374,10 +392,14 @@ func (a *App) execRunShell(ctx context.Context, bot store.Bot, args map[string]a
 				held := capHeld && pushDepth == 0
 				missed := capMissed && pushDepth == 0
 				left := shellLeft
-				if pushDepth == 0 {
+				ended := pushDepth == 0
+				if ended {
 					capMissed = false
 				}
 				timerMu.Unlock()
+				if ended {
+					signalPushDone()
+				}
 				if marker.adopted.Load() {
 					return
 				}

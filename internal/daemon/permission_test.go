@@ -483,11 +483,12 @@ func startPendingRun(t *testing.T, timeout time.Duration) (*App, string, string,
 
 type pendingList struct {
 	Pending []struct {
-		ID       string `json:"id"`
-		RunID    string `json:"run_id"`
-		BotID    string `json:"bot_id"`
-		Tool     string `json:"tool"`
-		Deadline string `json:"deadline"`
+		ID           string `json:"id"`
+		RunID        string `json:"run_id"`
+		BotID        string `json:"bot_id"`
+		Tool         string `json:"tool"`
+		PendingSince string `json:"pending_since"`
+		CreatedAt    string `json:"created_at"`
 	} `json:"pending"`
 }
 
@@ -504,7 +505,7 @@ func getPending(t *testing.T, base, botID, token string) pendingList {
 
 // Bug: with no ?prompts=1 stream on the run (the bot was not the open tab),
 // the broker denied at once with source no_ui. A request must stay pending
-// until it is answered or times out, and a page opened later must see it.
+// until it is answered or the run is cancelled, and a page opened later must see it.
 func TestPermissionWaitsWithNoPageOpen(t *testing.T) {
 	app, base, botID, runID := startPendingRun(t, 20*time.Second)
 	tok := app.cfg.AuthToken
@@ -521,7 +522,7 @@ func TestPermissionWaitsWithNoPageOpen(t *testing.T) {
 		t.Fatalf("pending %+v", list)
 	}
 	p := list.Pending[0]
-	if p.RunID != runID || p.BotID != botID || p.Tool != "Bash" || p.Deadline == "" {
+	if p.RunID != runID || p.BotID != botID || p.Tool != "Bash" || p.PendingSince == "" || p.CreatedAt == "" {
 		t.Fatalf("pending %+v", p)
 	}
 	// Still pending a little later: nothing auto-denied it.
@@ -585,10 +586,43 @@ func TestPermissionWaitsWithNoPageOpen(t *testing.T) {
 	}
 }
 
-// Fail closed: an unanswered request with no page is denied at the timeout.
-func TestPermissionTimesOutWithNoPageOpen(t *testing.T) {
-	app, base, botID, runID := startPendingRun(t, 400*time.Millisecond)
+// prompt_timeout reminds. An unanswered card with no page stays pending,
+// and a late allow still finishes the run.
+func TestPermissionStaysPendingPastPromptTimeout(t *testing.T) {
+	app, base, botID, runID := startPendingRun(t, 200*time.Millisecond)
 	tok := app.cfg.AuthToken
+	var list pendingList
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		list = getPending(t, base, botID, tok)
+		if len(list.Pending) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(list.Pending) != 1 || list.Pending[0].PendingSince == "" {
+		t.Fatalf("pending %+v", list)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if again := getPending(t, base, botID, tok); len(again.Pending) != 1 {
+		t.Fatalf("resolved on prompt timeout: %+v", again)
+	}
+	hist, ch := app.bus.Subscribe(runID)
+	app.bus.Unsubscribe(runID, ch)
+	reminded := false
+	for _, frame := range hist {
+		if frame.event == "permission_reminder" && strings.Contains(string(frame.data), list.Pending[0].ID) {
+			reminded = true
+		}
+	}
+	if !reminded {
+		t.Fatal("reminder was not published")
+	}
+	decide := base + "/api/bots/" + botID + "/runs/" + runID + "/permissions/" + list.Pending[0].ID
+	res, b := do(t, "POST", decide, map[string]any{"decision": "allow_once"}, tok)
+	if res.StatusCode != 200 {
+		t.Fatalf("allow %d %s", res.StatusCode, b)
+	}
 	waitIdle(t, base, botID, tok)
 	tools, err := app.st.RunTools([]string{runID})
 	if err != nil {
@@ -596,18 +630,21 @@ func TestPermissionTimesOutWithNoPageOpen(t *testing.T) {
 	}
 	found := false
 	for _, r := range tools[runID] {
-		if r.Kind == "permission" && !r.OK && strings.Contains(r.Result, `"source":"timeout"`) {
-			found = true
+		if r.Kind == "permission" && strings.Contains(r.Result, `"source":"timeout"`) {
+			t.Fatalf("timeout deny: %+v", r)
 		}
 		if r.Kind == "permission" && strings.Contains(r.Result, "no_ui") {
 			t.Fatalf("denied as no_ui: %+v", r)
 		}
+		if r.Kind == "permission" && r.OK && strings.Contains(r.Result, `"source":"ui"`) {
+			found = true
+		}
 	}
 	if !found {
-		t.Fatalf("no timeout record: %+v", tools[runID])
+		t.Fatalf("no allow record: %+v", tools[runID])
 	}
 	if left := getPending(t, base, botID, tok); len(left.Pending) != 0 {
-		t.Fatalf("pending after timeout %+v", left)
+		t.Fatalf("pending after allow %+v", left)
 	}
 }
 

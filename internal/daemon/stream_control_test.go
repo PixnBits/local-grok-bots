@@ -124,30 +124,74 @@ func TestStreamControlDenyByRule(t *testing.T) {
 	assertStreamArgv(t, readArgv(t, f.argvPath))
 }
 
-func TestStreamControlTimeoutDeny(t *testing.T) {
+func TestStreamControlPromptTimeoutDoesNotDeny(t *testing.T) {
 	f := newStreamTurn(t, "timeout", policy.Policy{
 		UIPrompts: true, PromptTimeout: 200 * time.Millisecond,
 	}, true, true)
 	f.openGate()
+	var saw []string
+	var reqID string
+	deadline := time.Now().Add(8 * time.Second)
+	for reqID == "" && time.Now().Before(deadline) {
+		select {
+		case ev := <-f.events:
+			saw = append(saw, ev)
+			if !strings.HasPrefix(ev, "permission_request\n") {
+				continue
+			}
+			data := strings.TrimPrefix(ev, "permission_request\n")
+			var payload struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(data), &payload); err != nil {
+				t.Fatal(err)
+			}
+			reqID = payload.ID
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if reqID == "" {
+		t.Fatal("UI did not see a permission_request")
+	}
+	reminded := false
+	wait := time.Now().Add(2 * time.Second)
+	for !reminded && time.Now().Before(wait) {
+		select {
+		case ev := <-f.events:
+			saw = append(saw, ev)
+			if strings.HasPrefix(ev, "permission_reminder\n") && strings.Contains(ev, reqID) {
+				reminded = true
+			}
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if !reminded {
+		t.Fatalf("no reminder: %#v", saw)
+	}
+	list := f.app.perm.Pending(f.bot.ID)
+	if len(list) != 1 {
+		t.Fatalf("card resolved on prompt timeout: %#v", list)
+	}
+	decide := f.url + "/api/bots/" + f.bot.ID + "/runs/" + f.runID + "/permissions/" + reqID
+	res, b := do(t, "POST", decide, map[string]any{"decision": "allow_once"}, f.token)
+	if res.StatusCode != 200 {
+		t.Fatalf("allow %d %s", res.StatusCode, b)
+	}
 	got := f.waitDone()
 	if got.LastRunStatus != "done" || got.LastRunError != "" {
 		t.Fatalf("run %s %s", got.LastRunStatus, got.LastRunError)
-	}
-	saw := drainEvents(f.events, 200*time.Millisecond)
-	if !eventHas(saw, "permission_request\n", `"transport":"stream_control"`) {
-		t.Fatalf("timeout did not ask the UI: %#v", saw)
 	}
 	lines := stdinLines(t, f.stdinPath)
 	if len(lines) != 3 {
 		t.Fatalf("stdin %#v", lines)
 	}
 	assertControlPreamble(t, lines)
-	const timeoutLine = `{"type":"control_response","response":{"subtype":"success","request_id":"req_to_1","response":{"behavior":"deny","message":"permission prompt timed out"}}}`
-	if lines[2] != timeoutLine {
-		t.Fatalf("timeout response %s", lines[2])
+	const allowLine = `{"type":"control_response","response":{"subtype":"success","request_id":"req_to_1","response":{"behavior":"allow","updatedInput":{"command":"echo hi"}}}}`
+	if lines[2] != allowLine {
+		t.Fatalf("allow response %s", lines[2])
 	}
 	raw := f.auditText()
-	if !strings.Contains(raw, `"source":"timeout"`) || !strings.Contains(raw, `"transport":"stream_control"`) || !strings.Contains(raw, `"decision":"deny"`) {
+	if strings.Contains(raw, `"source":"timeout"`) || strings.Contains(raw, "permission prompt timed out") || !strings.Contains(raw, `"decision":"allow_once"`) {
 		t.Fatalf("audit %s", raw)
 	}
 }

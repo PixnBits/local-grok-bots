@@ -99,24 +99,26 @@ func TestDurableAllowAutoAllowsReadOnly(t *testing.T) {
 		t.Fatalf("audit record %s", recs[0].Result)
 	}
 
-	composed := app.perm.Evaluate(context.Background(), pol, app.withUserRules(bot.ID, permission.Request{
+	asked := pol
+	asked.UIPrompts = false
+	composed := app.perm.Evaluate(context.Background(), asked, app.withUserRules(bot.ID, permission.Request{
 		ID: "r2", RunID: "run-2", BotID: bot.ID, Tool: "Bash",
 		Args: map[string]any{"command": "pwd; rm -rf /tmp/x"},
 	}))
 	if composed.Source == "user" || composed.Decision == permission.Allow {
 		t.Fatalf("composed auto-allowed %+v", composed)
 	}
-	if composed.Source != "timeout" {
+	if composed.Source != "no_ui" || composed.Decision != permission.Deny {
 		t.Fatalf("composed was not asked: %+v", composed)
 	}
-	push := app.perm.Evaluate(context.Background(), pol, app.withUserRules(bot.ID, permission.Request{
+	push := app.perm.Evaluate(context.Background(), asked, app.withUserRules(bot.ID, permission.Request{
 		ID: "r3", RunID: "run-3", BotID: bot.ID, Tool: "Bash",
 		Args: map[string]any{"command": "git push origin main"},
 	}))
 	if push.Source == "user" || push.Decision == permission.Allow {
 		t.Fatalf("push auto-allowed %+v", push)
 	}
-	if push.Source != "timeout" {
+	if push.Source != "no_ui" || push.Decision != permission.Deny {
 		t.Fatalf("push was not asked: %+v", push)
 	}
 }

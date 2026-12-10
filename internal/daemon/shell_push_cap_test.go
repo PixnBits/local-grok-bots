@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -216,6 +217,86 @@ func TestShellPushThenSleepIsCapped(t *testing.T) {
 		}
 		if elapsed >= slow+5*time.Second {
 			t.Fatalf("shell outlived the push: elapsed=%s slow=%s cap=%s", elapsed, slow, capD)
+		}
+	})
+
+	t.Run("cap keeps the push handler", func(t *testing.T) {
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		stop := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(stop)
+		entered := make(chan struct{})
+		var enteredOnce sync.Once
+		finished := make(chan struct{}, 1)
+		var cancelled atomic.Bool
+		gitPushHook = func(ctx context.Context, _ store.Bot, _ string, _ []string) sandbox.PushResult {
+			hits.Add(1)
+			enteredOnce.Do(func() { close(entered) })
+			defer func() {
+				select {
+				case finished <- struct{}{}:
+				default:
+				}
+			}()
+			select {
+			case <-release:
+				if ctx.Err() != nil {
+					cancelled.Store(true)
+				}
+				return sandbox.PushResult{Code: 0, Stdout: "git push sent\n"}
+			case <-ctx.Done():
+				cancelled.Store(true)
+				return sandbox.PushResult{Code: 1, Stderr: "git push denied: cancelled\n"}
+			}
+		}
+		type shellResult struct {
+			out     string
+			err     error
+			elapsed time.Duration
+		}
+		// The tool context stays open after the shell returns. Cancelling it
+		// here would end the handler through the caller, which is a different
+		// path from the shell-cap lease.
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		hits.Store(0)
+		start := time.Now()
+		done := make(chan shellResult, 1)
+		go func() {
+			got, runErr := app.dispatchTool(ctx, bot, "run_shell", map[string]any{
+				"command": pushCmd + " & sleep 50",
+			})
+			done <- shellResult{got, runErr, time.Since(start)}
+		}()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Minute):
+			t.Fatal("push handler did not start")
+		}
+		var got shellResult
+		select {
+		case got = <-done:
+		case <-time.After(capD + 45*time.Second):
+			t.Fatal("shell did not return")
+		}
+		time.Sleep(300 * time.Millisecond)
+		if got.elapsed >= 40*time.Second {
+			t.Fatalf("shell was not capped: elapsed=%s err=%v\n%s", got.elapsed, got.err, got.out)
+		}
+		if cancelled.Load() {
+			t.Fatalf("handler cancelled after the shell returned: elapsed=%s err=%v\n%s", got.elapsed, got.err, got.out)
+		}
+		stop()
+		select {
+		case <-finished:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handler did not return")
+		}
+		if cancelled.Load() {
+			t.Fatal("handler context ended before it returned")
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("push hook calls=%d", hits.Load())
 		}
 	})
 }

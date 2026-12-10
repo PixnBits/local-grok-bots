@@ -45,7 +45,7 @@ function extractFunction(name) {
 }
 
 const names = [
-  "el", "permissionArgsText", "mmss", "addKV", "markTallCard", "fillCardBody",
+  "el", "permissionArgsText", "cardAgeText", "addKV", "markTallCard", "fillCardBody",
   "jobPermissionRec", "clearPermissionCards", "showPermissionRequest",
   "loadPendingPermissions", "wantsPermissionPoll", "stopStream", "loadBots",
 ];
@@ -111,7 +111,6 @@ const state = {
   workingHold: "",
 };
 let pending = [];
-const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
 function bot(extra) {
   return Object.assign({
@@ -140,7 +139,7 @@ function countCards() {
 }
 
 function jobCard(id, runId, persistent) {
-  const card = { id: id, run_id: runId, tool: "Bash", arguments: { command: "true" }, deadline: future };
+  const card = { id: id, run_id: runId, tool: "Bash", arguments: { command: "true" }, pending_since: new Date().toISOString(), created_at: new Date().toISOString() };
   if (persistent) card.persistent = true;
   return card;
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -514,16 +515,26 @@ func TestGitHubIssueAndPRTools(t *testing.T) {
 		auditOK(t, e.audit, "github_issue_denied", "deny")
 	})
 
-	t.Run("broker timeout", func(t *testing.T) {
+	t.Run("broker cancel", func(t *testing.T) {
 		mode.Store("ok")
 		e := newEnv(t, []string{"acme/widgets"})
-		e.app.editPol(func(p *policy.Policy) { p.PromptTimeout = 200 * time.Millisecond })
 		beforePosts := countMethod(http.MethodPost)
-		out, err := e.app.dispatchTool(t.Context(), e.bot, "create_comment", map[string]any{
-			"repo": "acme/widgets", "number": float64(7), "body": "too slow",
-		})
+		ctx, cancel := context.WithCancel(t.Context())
+		errc := make(chan error, 1)
+		go func() {
+			_, err := e.app.dispatchTool(ctx, e.bot, "create_comment", map[string]any{
+				"repo": "acme/widgets", "number": float64(7), "body": "too slow",
+			})
+			errc <- err
+		}()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && len(e.app.perm.Pending(e.bot.ID)) == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		err := <-errc
 		if err == nil || !strings.Contains(err.Error(), "approval unavailable") || countMethod(http.MethodPost) != beforePosts {
-			t.Fatalf("timeout %v posts %d %s", err, countMethod(http.MethodPost)-beforePosts, out)
+			t.Fatalf("cancel %v posts %d", err, countMethod(http.MethodPost)-beforePosts)
 		}
 	})
 
