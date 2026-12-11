@@ -1212,6 +1212,11 @@ func (e *Engine) modelAllowOK(in inspected, mayAllow, compound bool, parts []com
 	if commandTouchesProtected(in) {
 		return false
 	}
+	// A git table row that writes or is hard stays an ask, including a
+	// write that a compound marked read-only.
+	if gitInspectedStateChange(in) {
+		return false
+	}
 	if !compound {
 		return commandMayAllow(in)
 	}

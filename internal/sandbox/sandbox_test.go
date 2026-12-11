@@ -119,6 +119,13 @@ func TestCheckWriteAndRestore(t *testing.T) {
 	if err := CheckWrite(ws, cfg); err == nil {
 		t.Fatal("CheckWrite allowed .git/config")
 	}
+	wt, err := Resolve(ws, ".git/config.worktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWrite(ws, wt); err == nil {
+		t.Fatal("CheckWrite allowed .git/config.worktree")
+	}
 	if _, err := Resolve(ws, "../escape.txt"); err == nil {
 		t.Fatal("Resolve allowed a parent path")
 	}

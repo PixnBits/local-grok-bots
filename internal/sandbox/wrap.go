@@ -1725,7 +1725,7 @@ for arg in "$@"; do
     ins=1
   fi
 done
-cargs=(-c user.name="$name" -c user.email="$email" -c commit.gpgsign=false -c core.sshCommand=/bin/false -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always -c protocol.file.allow="$pfile" -c fetch.recurseSubmodules=false -c submodule.recurse=false -c diff.external= -c core.pager=cat -c core.fsmonitor= -c core.fsmonitorHookVersion=)
+cargs=(-c user.name="$name" -c user.email="$email" -c commit.gpgsign=false -c core.sshCommand=/bin/false -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always -c protocol.file.allow="$pfile" -c fetch.recurseSubmodules=false -c submodule.recurse=false -c diff.external= -c core.pager=cat -c core.fsmonitor= -c core.fsmonitorHookVersion= -c gpg.program=/bin/false -c gpg.openpgp.program=/bin/false -c gpg.x509.program=/bin/false -c gpg.ssh.program=/bin/false -c log.showSignature=false)
 lead=()
 tail=()
 prev=
@@ -1779,6 +1779,11 @@ exec "$real" "${lead[@]}" "${cargs[@]}" "${tail[@]}"
       -c core.pager=cat \
       -c core.fsmonitor= \
       -c core.fsmonitorHookVersion= \
+      -c gpg.program=/bin/false \
+      -c gpg.openpgp.program=/bin/false \
+      -c gpg.x509.program=/bin/false \
+      -c gpg.ssh.program=/bin/false \
+      -c log.showSignature=false \
       -c protocol.allow=never \
       -c protocol.https.allow=always \
       -c protocol.ssh.allow=always \
@@ -1801,6 +1806,11 @@ exec "$real" "${lead[@]}" "${cargs[@]}" "${tail[@]}"
     -c core.pager=cat \
     -c core.fsmonitor= \
     -c core.fsmonitorHookVersion= \
+    -c gpg.program=/bin/false \
+    -c gpg.openpgp.program=/bin/false \
+    -c gpg.x509.program=/bin/false \
+    -c gpg.ssh.program=/bin/false \
+    -c log.showSignature=false \
     -c protocol.allow=never \
     -c protocol.https.allow=always \
     -c protocol.ssh.allow=always \

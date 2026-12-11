@@ -315,7 +315,7 @@ func (e *Engine) splitPieces(req Request, in inspected, parsed Parse, ops []stri
 			lvl = cls.Level
 		}
 		elig := cls.Eligible && !cls.Hard && lvl != LevelCritical
-		if !commandMayAllow(inspected{Literal: true, Eligible: elig, Level: lvl}) {
+		if !commandMayAllow(inspected{Literal: true, Eligible: elig, Level: lvl, Argv: p.Argv}) {
 			elig = false
 		}
 		guard := "ineligible"

@@ -35,6 +35,11 @@ func TestGitWrapForcesSafeConfig(t *testing.T) {
 		"unset GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT",
 		"--no-ext-diff",
 		"--no-textconv",
+		"gpg.program=/bin/false",
+		"gpg.openpgp.program=/bin/false",
+		"gpg.x509.program=/bin/false",
+		"gpg.ssh.program=/bin/false",
+		"log.showSignature=false",
 		"core.hooksPath=/dev/null",
 		"unset SSH_AUTH_SOCK http_proxy https_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY no_proxy",
 	} {
@@ -1896,6 +1901,11 @@ func TestGitWrapCommandLinePins(t *testing.T) {
 		`protocol.file.allow="$pfile"`,
 		"fetch.recurseSubmodules=false",
 		"submodule.recurse=false",
+		"gpg.program=/bin/false",
+		"gpg.openpgp.program=/bin/false",
+		"gpg.x509.program=/bin/false",
+		"gpg.ssh.program=/bin/false",
+		"log.showSignature=false",
 	}
 	cargs := between(t, script, "cargs=(", ")")
 	requirePins(t, "cargs", cargs, pins)

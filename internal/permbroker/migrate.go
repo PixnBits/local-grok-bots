@@ -267,7 +267,7 @@ func legacyAllowMatch(pat, raw string) bool {
 }
 
 func allowFlex(in inspected) bool {
-	if !commandMayAllow(in) {
+	if !commandMayAllowClass(in) {
 		return false
 	}
 	return !wrapperArgv(in.Argv)

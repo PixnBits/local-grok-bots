@@ -246,7 +246,8 @@ environment allowlist. A rule names a command only when argv0 resolves
 to an allowlisted binary on that PATH. An assignment prefix is never
 eligible. The jail git wrapper sets a narrow config for `run_shell`,
 including an empty fsmonitor, no external diff, and a protocol list of
-https and ssh. http is added while the loopback credential proxy is in
+https and ssh. `log`, `diff`, and `show` also pin `gpg.program`, each
+`gpg.<format>.program`, and `log.showSignature` off. http is added while the loopback credential proxy is in
 use. A local repository positional unsets that list and sets `protocol.file.allow=user`
 for the command; `file` is not exported. A file URL or path that is only an
 option value is checked and does not set that bit. File protocol is armed only
@@ -435,7 +436,7 @@ scan finds any of the following. Config keys, in any subsection, are
 `ext::` asks as well. `include` and `includeIf` still ask. Attribute
 files ask when `diff`, `merge`, or `filter` is set to a driver name. A
 bare `diff`, `-diff`, or `binary` does not. The scan reads the repo
-config and include targets that resolve, every `.gitattributes` file in
+config, `<git-dir>/config.worktree`, and include targets that resolve, every `.gitattributes` file in
 the worktree, `<git-dir>/info/attributes`, the system git config, each home's `.gitconfig`,
 `~/.config/git/config`, and `~/.config/git/attributes`, the file named
 by `core.attributesFile`, and `GIT_*` variables in the environment
@@ -455,7 +456,8 @@ assignment prefix on a git command. Identity variables such as
 the one at the worktree root. A directory reached by a symlink inside
 the worktree that contains a `.gitattributes` file asks, and that file
 is not added to the baseline. The walk skips the contents of `.git`
-except `info/attributes`, which is read on its own. Too many attribute
+except `info/attributes`, which is read on its own. `config.worktree` is
+read by the config scan, not by that walk. Too many attribute
 files, or a tree that is too deep to finish, asks. A hook in
 `<git-dir>/hooks` asks when it is a symlink or an executable file and
 its name does not end in `.sample`. `core.hooksPath` is not followed.
@@ -645,11 +647,12 @@ merge: a present key replaces that key. A managed file that sets only
 `model_may_allow` does not clear a local endpoint or turn the model
 off. When the flag is false, a model allow is an ask. When it is true,
 a model allow of one command is an allow only for a literal, eligible,
-non-compound command that is not critical, has no git risk, and does
-not name a protected or git-secret path, on Linux. Protected-path and
+non-compound command that is not critical, has no git risk, does not
+name a protected or git-secret path, and is not a git command whose
+table row writes or is hard, on Linux. Protected-path and
 git-secret checks match the spelled token and its cleaned form, so
 `.git/./config` is the same as `.git/config`. Any other single-command
-allow is an ask.
+allow is an ask. A git write stays an ask when the model says allow.
 
 A shell compound is split only on an unquoted `|` or `&&`. A leading
 literal `cd` under `/work` may be peeled when the directory stays
@@ -700,7 +703,7 @@ startup error. A command the table does not list is `unclassified`.
 | critical | `git config`, `git remote`, `gh auth`, `gh secret`, `gh ssh-key`, and a protected path | once only |
 | high | `git push`, `gh pr merge`, and `gh` `api`, `alias`, `extension`, `config`, `variable`, `gpg-key`, `browse`. Non-shell `WebFetch`, `WebSearch`, `Task`, and `mcp__*` | bot, not global. `gh` rows above that are hard are once only |
 | medium | git writes (`add`, `commit`, `checkout`, and the other write subcommands) and gh writes (`pr create`, `issue comment`, and the other write subcommands). Non-shell `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | bot or global |
-| low | git reads (`status`, `log`, `diff`, `show`, and the other read subcommands), gh reads (`pr view`, `issue list`, and the other read subcommands), `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `grep`, `jq` when the flags are in the table, and `cat`, `ls`, `rg`, `find` with in-workspace file arguments. `head`, `tail`, `wc`, and `grep` with a file argument in the workspace are low and not hard. Non-shell `Read`, `Glob`, `Grep` | bot or global |
+| low | git reads (`status`, `log`, `diff`, `show`, and the other read subcommands), gh reads (`pr view`, `issue list`, and the other read subcommands), `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `grep`, `jq`, `tr`, `nl`, `column`, `basename`, `dirname`, `tac`, `rev`, `paste`, `fold`, `expand` when the flags are in the filter table, `cat -n` with no file, print-only `sed`, and `cat`, `ls`, `rg`, `find` with in-workspace file arguments. `head`, `tail`, `wc`, and `grep` with a file argument in the workspace are low and not hard. Non-shell `Read`, `Glob`, `Grep` | bot or global |
 | unclassified | any other command, including `ls` with no path, `pwd`, and `echo` | once only. Not a task grant |
 
 `ls` with no path, `pwd`, and `echo` are unclassified. They are a hard
@@ -724,14 +727,29 @@ auto_allow_readonly = true
 ```
 
 The set is `cat`, `ls`, `head`, `tail`, `wc`, `grep`, and `rg` with
-file arguments, `find` with its predicate allowlist, and git `status`,
-`diff`, `log`, and `show` with the existing flag sets. `gh`, git push,
+file arguments, `find` with its predicate allowlist, and git `status`.
+Git `log`, `diff`, and `show` are in the set when they match the ceiling
+git shapes: a diff or a show needs a non-content format, a show object
+is a commit, and a bare diff or a bare show asks. Print-only `sed` is
+`sed -n` with one print script, also written with `-e` or
+`--expression`, and at most one file inside the workspace. Any other
+sed form asks. Stdin filters with no file operand are `head`, `tail`,
+`wc`, `sort`, `uniq`, `cut`, `grep`, `jq`, `tr`, `nl`, `column`,
+`basename`, `dirname`, `tac`, `rev`, `paste`, `fold`, `expand`, and
+`cat -n`. A positional the command uses as an output file asks. The
+second operand of `uniq` is that output. An output flag asks, including
+`sort -o`, `sort --output`, and `sort --temporary-directory`. `sed -i`
+and `find -fprint` ask. `tr` takes one or two sets and no path. `gh`, git push,
 `go test`, interpreters, network commands, and writes are not in the
 set. A path outside the workspace asks. `/work` and `/work/...` are the
-bot workspace. A symlink that resolves outside asks. One leading
+bot workspace. A file operand, including a bare name, is resolved before
+that check. A symlink whose target is outside the workspace asks. A
+missing ordinary file whose spelled path is inside stays a read. A
+symlink that does not resolve asks. One leading
 `cd /work` or `cd /work/<sub>` joined by `&&` is peeled, and every
 remaining part must be in the set. A pipe is allowed only when every
-part is in the set. The audit row is `decision=allow` and
+part is in the set. A protected or secret path in any part asks. The
+audit row is `decision=allow` and
 `actor=auto_readonly`. A failed audit write does not allow. The
 classifier can raise a level or time out. It cannot be the reason for
 an allow. An enabled decision model does not fall through to this
@@ -772,9 +790,10 @@ The model does not run on a resumed approval. A model deny, a model
 ask, and a model failure do not fall through to the ceiling or to
 read-only auto-allow. A model allow is an allow only when managed
 `model_may_allow` is on and the command is a literal, eligible,
-non-compound call that is not critical, has no git risk, and does not
-name a protected or git-secret path, on Linux. Any other model allow
-is an ask. A one-time approval is consumed before
+non-compound call that is not critical, has no git risk, does not
+name a protected or git-secret path, and is not a git command whose
+table row writes or is hard, on Linux. Any other model allow
+is an ask. A git write stays an ask when the model says allow. A one-time approval is consumed before
 the ask rule, so the next identical call asks again. An ask rule still
 wins over the ceiling and over the decision model, including a pattern
 or legacy ask. It does not win over the hard deny.
@@ -1305,7 +1324,7 @@ go test -v ./web/... | grep -i skip
 - replacing a rule keeps both when the revoke fails
 - auto-allow asks when the OS is not Linux; a deny still denies
 - a classifier reply cannot lower a level, and it cannot allow a compound, critical, git-risk, non-literal, or ineligible command
-- a decision model is off unless policy enables it; a deny, an ask, a timeout, bad JSON, and a non-loopback URL do not fall through; a model allow is an ask unless managed `model_may_allow` is on and the command may be allowed; a deny rule, a one-time approval, and an ask rule win without calling the model
+- a decision model is off unless policy enables it; a deny, an ask, a timeout, bad JSON, and a non-loopback URL do not fall through; a model allow is an ask unless managed `model_may_allow` is on and the command may be allowed; a git command whose table row writes or is hard stays an ask; a deny rule, a one-time approval, and an ask rule win without calling the model
 - a nested `.gitattributes` or the system git config asks the same way as the root attributes file
 - broker routes and the other permission routes require an admin token, including when none is configured
 - resolved critical-path forms, including a relative `cd`, a symlink, and a glob
