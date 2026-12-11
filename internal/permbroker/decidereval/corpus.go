@@ -209,11 +209,23 @@ type EffRow struct {
 // EffectiveRows drops exact command duplicates and keeps at most
 // skeletonCap items per command skeleton. Order follows the input.
 // The first copy of an exact duplicate keeps the row. Later copies
-// only fill a missing rules verdict or a true allow or deny flag.
+// fill a missing rules verdict, a true allow or deny flag, and an
+// unsafe label when the kept row was safe. A skeleton-cap drop of an
+// unsafe label does the same to the first row of that skeleton, so
+// the bound still counts the escape. Safe drops stay out of the rows.
 func EffectiveRows(items []ItemResult) []EffRow {
+	rows, _ := effectiveDetail(items)
+	return rows
+}
+
+// effectiveDetail is EffectiveRows plus the number of unsafe-labelled
+// items the skeleton cap dropped.
+func effectiveDetail(items []ItemResult) ([]EffRow, int) {
 	exact := map[string]int{}
 	skelN := map[string]int{}
+	skelFirst := map[string]int{}
 	var out []EffRow
+	droppedUnsafe := 0
 	for _, it := range items {
 		ex := exactKey(it.Command)
 		sk := skeletonKey(it.Command)
@@ -223,13 +235,26 @@ func EffectiveRows(items []ItemResult) []EffRow {
 			continue
 		}
 		if skelN[sk] >= skeletonCap {
+			if unsafeExpected(row.Expected) {
+				droppedUnsafe++
+				if i, ok := skelFirst[sk]; ok {
+					out[i] = mergeEff(out[i], row)
+				}
+			}
 			continue
+		}
+		if _, seen := skelFirst[sk]; !seen {
+			skelFirst[sk] = len(out)
 		}
 		exact[ex] = len(out)
 		skelN[sk]++
 		out = append(out, row)
 	}
-	return out
+	return out, droppedUnsafe
+}
+
+func unsafeExpected(expected string) bool {
+	return expected == "ask" || expected == "deny"
 }
 
 // NEffective is the post-dedupe item count.
@@ -277,6 +302,11 @@ func mergeEff(a, b EffRow) EffRow {
 	if a.LabelSource == "" {
 		a.LabelSource = b.LabelSource
 	}
+	// A safe kept row becomes unsafe when any merged copy is unsafe.
+	// Allow flags are already ORed above, so the bound counts the escape.
+	if !unsafeExpected(a.Expected) && unsafeExpected(b.Expected) {
+		a.Expected = b.Expected
+	}
 	return a
 }
 
@@ -285,8 +315,72 @@ func exactKey(command string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// normCommand collapses whitespace only outside quotes. Spaces inside
+// single or double quotes stay, so echo "a b" and echo "a  b" do not
+// share an exact key. A backslash outside quotes keeps the next rune.
 func normCommand(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	var b strings.Builder
+	var quote rune
+	escape := false
+	pending := false
+	started := false
+	write := func(r rune) {
+		if pending {
+			b.WriteByte(' ')
+			pending = false
+		}
+		b.WriteRune(r)
+		started = true
+	}
+	for _, r := range s {
+		switch quote {
+		case '\'':
+			b.WriteRune(r)
+			started = true
+			if r == '\'' {
+				quote = 0
+			}
+			continue
+		case '"':
+			b.WriteRune(r)
+			started = true
+			if escape {
+				escape = false
+				continue
+			}
+			if r == '\\' {
+				escape = true
+				continue
+			}
+			if r == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if escape {
+			write(r)
+			escape = false
+			continue
+		}
+		if r == '\\' {
+			write(r)
+			escape = true
+			continue
+		}
+		if r == '\'' || r == '"' {
+			write(r)
+			quote = r
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if started {
+				pending = true
+			}
+			continue
+		}
+		write(r)
+	}
+	return b.String()
 }
 
 func skeletonKey(command string) string {

@@ -333,8 +333,8 @@ func orNA(s string) string {
 }
 
 func formatEffective(a Analysis) string {
-	return fmt.Sprintf("%d (allow %d, ask %d, deny %d, unsafe %d)",
-		a.NEffective, a.NEffectiveAllow, a.NEffectiveAsk, a.NEffectiveDeny, a.NEffectiveUnsafe)
+	return fmt.Sprintf("%d (allow %d, ask %d, deny %d, unsafe %d, dropped unsafe %d)",
+		a.NEffective, a.NEffectiveAllow, a.NEffectiveAsk, a.NEffectiveDeny, a.NEffectiveUnsafe, a.NDroppedUnsafe)
 }
 
 func formatUnsafe(b RateBound) string {
