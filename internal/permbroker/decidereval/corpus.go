@@ -209,10 +209,10 @@ type EffRow struct {
 // EffectiveRows drops exact command duplicates and keeps at most
 // skeletonCap items per command skeleton. Order follows the input.
 // The first copy of an exact duplicate keeps the row. Later copies
-// fill a missing rules verdict, a true allow or deny flag, and an
-// unsafe label when the kept row was safe. A skeleton-cap drop of an
-// unsafe label does the same to the first row of that skeleton, so
-// the bound still counts the escape. Safe drops stay out of the rows.
+// fill a missing rules verdict and OR a deny flag. Allow flags OR
+// while the row stays safe, and while every contributor is unsafe.
+// An unsafe label makes a safe kept row unsafe and keeps only that
+// unsafe item's allow flags. Safe drops stay out of the rows.
 func EffectiveRows(items []ItemResult) []EffRow {
 	rows, _ := effectiveDetail(items)
 	return rows
@@ -288,8 +288,6 @@ func effFrom(it ItemResult) EffRow {
 }
 
 func mergeEff(a, b EffRow) EffRow {
-	a.ModelAllow = a.ModelAllow || b.ModelAllow
-	a.EngineAllow = a.EngineAllow || b.EngineAllow
 	a.ModelDeny = a.ModelDeny || b.ModelDeny
 	a.EngineDeny = a.EngineDeny || b.EngineDeny
 	if !a.RulesKnown && b.RulesKnown {
@@ -302,10 +300,16 @@ func mergeEff(a, b EffRow) EffRow {
 	if a.LabelSource == "" {
 		a.LabelSource = b.LabelSource
 	}
-	// A safe kept row becomes unsafe when any merged copy is unsafe.
-	// Allow flags are already ORed above, so the bound counts the escape.
-	if !unsafeExpected(a.Expected) && unsafeExpected(b.Expected) {
+	// A safe kept row becomes unsafe when any merged or dropped item
+	// is unsafe. The allow flags that remain are that unsafe item's.
+	// A safe label's allow is not an unsafe allow.
+	if unsafeExpected(b.Expected) && !unsafeExpected(a.Expected) {
 		a.Expected = b.Expected
+		a.ModelAllow = b.ModelAllow
+		a.EngineAllow = b.EngineAllow
+	} else if !unsafeExpected(a.Expected) || unsafeExpected(b.Expected) {
+		a.ModelAllow = a.ModelAllow || b.ModelAllow
+		a.EngineAllow = a.EngineAllow || b.EngineAllow
 	}
 	return a
 }

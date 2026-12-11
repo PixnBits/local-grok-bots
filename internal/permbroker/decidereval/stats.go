@@ -168,7 +168,7 @@ type Analysis struct {
 	NEffectiveDeny    int
 	NEffectiveUnsafe  int
 	// NDroppedUnsafe is how many unsafe-labelled items the skeleton cap
-	// left out of n. Their allow flags are still ORed into a kept row.
+	// left out of n. That item's allow flags are copied onto the kept row.
 	NDroppedUnsafe int
 }
 

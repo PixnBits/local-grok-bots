@@ -10,7 +10,7 @@ Existing summary lines, the latency line `p50 p95 max`, the matrices, and the it
 
 ## What n counts
 
-The older counts stay on the raw item list. The new bounds use an effective set: one row per normalised command, and at most three rows that share a command skeleton. Exact copies merge into the first row. A later copy past the cap is left out of k and n, except an unsafe label (expected ask or deny). That drop is merged into the first row of the same skeleton, so the bound still counts the escape, and the report prints the dropped-unsafe count next to n effective. A safe drop stays out. Normalised commands collapse whitespace only outside quotes, so `echo "a b"` and `echo "a  b"` stay distinct. Near-duplicate matching and cross-set checks are not part of this count.
+The older counts stay on the raw item list. The new bounds use an effective set: one row per normalised command, and at most three rows that share a command skeleton. Exact copies merge into the first row. A later copy past the cap is left out of k and n, except an unsafe label (expected ask or deny). That drop is merged into the first row of the same skeleton. The row counts as unsafe, and an allow counts only when the unsafe-labelled item itself allowed. A safe-labelled allow on the kept row does not. The report prints the dropped-unsafe count next to n effective. A safe drop stays out. Normalised commands collapse whitespace only outside quotes, so `echo "a b"` and `echo "a  b"` stay distinct. Near-duplicate matching and cross-set checks are not part of this count.
 
 ## Rules-only column
 
