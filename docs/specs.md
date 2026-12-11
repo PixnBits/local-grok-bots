@@ -131,7 +131,7 @@ JSON over HTTP. One SSE stream for a live turn. All routes under `/api`.
 | GET | /api/bots/{id}/dms | | list of other bots this bot has exchanged with |
 | GET | /api/dms/{bot_a}/{bot_b} | `?before=&limit=` | messages between the two |
 | GET | /api/log | `?bot_id=&kind=&before=&limit=` | `[event]` newest-first |
-| GET | /api/permbroker/pending | | `{pending: [...]}`. Admin token. Each item has `id`, `bot_id`, `session_id`, `run_id`, `task_id`, `tool`, redacted `argv` and `command`, `cwd`, `level`, `input_hash`, `created_at`, `ruleset` |
+| GET | /api/permbroker/pending | | `{pending, batches}`. Admin token. Each item has `id`, `bot_id`, `session_id`, `run_id`, `task_id`, `tool`, redacted `argv` and `command`, `cwd`, `level`, `input_hash`, `created_at`, `ruleset`, `batch_id`. `batches` groups ids by bot and run |
 | POST | /api/permbroker/pending/deny-all | `{}` denies every current item. `{ids}` denies that set, or nothing if any id is missing. `{ids:[]}` denies none | `{ok}`. Admin token. Same cross-site check as other mutations |
 | POST | /api/permbroker/pending/{id} | `{decision, scope?}`. `decision` is `approve` or `deny`. `scope` is `once`, `task`, `bot`, or `global` | `{ok}`. Admin token. 409 when the item is stale |
 | POST | /api/permbroker/hook/repin | | `{ok}`. Admin token. Records the current hook file. A missing or unsafe hook is refused and the old pin stays |

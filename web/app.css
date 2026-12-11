@@ -1208,6 +1208,13 @@
   .appr-empty { display: grid; gap: 8px; justify-items: center; text-align: center; padding: 32px 16px; color: var(--text); }
   .appr-empty p { margin: 0; color: var(--muted); font-size: 13px; line-height: 18px; }
   .appr-group { margin: 8px 0 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .appr-batch {
+    border: 1px solid var(--border); border-radius: 16px; padding: 8px;
+    display: flex; flex-direction: column; gap: 8px; background: var(--bg); min-width: 0;
+  }
+  .appr-batch-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 0; }
+  .appr-batch-h h3 { margin: 0; font-size: 14px; font-weight: 650; }
+  .appr-batch-h span { color: var(--muted); font-size: 12px; }
   .appr-card {
     border: 1px solid var(--attention); border-radius: 14px; background: var(--surface); box-shadow: none;
     display: flex; flex-direction: column; min-width: 0;

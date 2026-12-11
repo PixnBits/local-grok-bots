@@ -34,6 +34,15 @@ type resumeHold struct {
 	msgs  []model.Message
 }
 
+// askQueueState is the in-memory side of queue mode for one run.
+// Disk checkpoints stay the source of truth across a restart.
+type askQueueState struct {
+	live     bool
+	inflight int
+	starter  string
+	ready    []model.Message
+}
+
 type loopState struct {
 	running  bool
 	again    bool
@@ -118,6 +127,12 @@ type App struct {
 	shellOnce map[string]shellOnceSlot
 	ckMu      sync.Mutex
 	waitTool  map[string]string
+	// askMu guards queue-mode delivery. One live loop owns a run. Other
+	// approvals append a note. inflight keeps the loop from finishing
+	// while a saved call is between consume and delivery.
+	askMu    sync.Mutex
+	askCond  *sync.Cond
+	askQueue map[string]*askQueueState
 	// deciding is the pending id whose decision is in progress.
 	// The first claim wins. A loser returns 409 and does not touch the file.
 	deciding map[string]struct{}
@@ -1093,6 +1108,22 @@ func (a *App) decorateBots(bots []store.Bot) []store.Bot {
 		}
 	}
 	return bots
+}
+
+// askSlotLocked returns the queue slot for runID. The caller holds a.askMu.
+func (a *App) askSlotLocked(runID string) *askQueueState {
+	if a.askQueue == nil {
+		a.askQueue = map[string]*askQueueState{}
+	}
+	if a.askCond == nil {
+		a.askCond = sync.NewCond(&a.askMu)
+	}
+	slot := a.askQueue[runID]
+	if slot == nil {
+		slot = &askQueueState{}
+		a.askQueue[runID] = slot
+	}
+	return slot
 }
 
 func (a *App) loop(botID, runID string) {

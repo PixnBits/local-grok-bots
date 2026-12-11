@@ -119,6 +119,16 @@ func (a *App) execute(botID, runID string) {
 	var lastFirst time.Duration
 	rounds := a.effectiveToolRounds(bot, turnPol)
 	ceil, src := turnPol.ToolRoundsCeiling()
+	queueAsks := turnPol.QueueAsks()
+	handedOff := false
+	if queueAsks {
+		a.markQueueLive(runID, true)
+		defer func() {
+			if !handedOff {
+				a.markQueueLive(runID, false)
+			}
+		}()
+	}
 	// The round index is stored on the run. Resume starts a new execute,
 	// and an in-memory counter would grant the full budget again.
 	used, uerr := a.st.ToolRoundsUsed(runID)
@@ -129,6 +139,11 @@ func (a *App) execute(botID, runID string) {
 	wrapNoted := false
 	wrapAt := rounds - wrapUpReserve(rounds)
 	for round := used; round < rounds; round++ {
+		if queueAsks {
+			if notes := a.takeQueuedNotes(runID); len(notes) > 0 {
+				msgs = append(msgs, notes...)
+			}
+		}
 		if err := a.st.SetToolRoundsUsed(runID, round+1); err != nil {
 			a.exhaustToolRounds(bot, runID, msgs, rounds, ceil, src)
 			return
@@ -279,6 +294,25 @@ func (a *App) execute(botID, runID string) {
 			if strings.TrimSpace(resp.Content) != "" {
 				a.persistBotText(bot.ID, runID, resp.Content, false)
 			}
+			if queueAsks {
+				if strings.TrimSpace(resp.Content) != "" {
+					msgs = append(msgs, model.Message{Role: "assistant", Content: resp.Content})
+				}
+				action, next, qerr := a.finishQueueRound(bot, runID, msgs, true)
+				if qerr != nil {
+					_, _ = a.finishRun(runID, "error", qerr.Error())
+					a.bus.Publish(runID, "error", map[string]any{"run_id": runID, "error": audit.RedactText(qerr.Error())})
+					return
+				}
+				if action == "wait" {
+					handedOff = true
+					return
+				}
+				if action == "continue" {
+					msgs = next
+					continue
+				}
+			}
 			_, _ = a.finishRun(runID, "done", "")
 			a.bus.Publish(runID, "done", map[string]any{"run_id": runID})
 			return
@@ -315,6 +349,26 @@ func (a *App) execute(botID, runID string) {
 			}
 			var wait *approvalWaitError
 			if errors.As(terr, &wait) {
+				if queueAsks {
+					body, nerr := a.noteQueuedAsk(bot, runID, msgs, tc.Name, tc.Arguments, strconv.Itoa(i), wait)
+					if nerr != nil {
+						_, _ = a.finishRun(runID, "error", nerr.Error())
+						a.bus.Publish(runID, "error", map[string]any{"run_id": runID, "error": audit.RedactText(nerr.Error())})
+						return
+					}
+					msgs = append(msgs, model.Message{Role: "tool", ToolName: tc.Name, Content: body})
+					a.bus.Publish(runID, "tool_result", map[string]any{
+						"name": tc.Name, "ok": false, "pending": true, "result_or_error": clip(body, 4000),
+					})
+					argJSON, _ := json.Marshal(redacted)
+					rec := callRecord(tc.Name, argJSON, body, nil)
+					rec.OK = false
+					_ = a.st.AddRunTool(runID, bot.ID, rec)
+					if notes := a.takeQueuedNotes(runID); len(notes) > 0 {
+						msgs = append(msgs, notes...)
+					}
+					continue
+				}
 				// Suspend instead of handing the retry sentence back to the model.
 				if err := a.suspendForApproval(bot, runID, msgs, tc.Name, tc.Arguments, strconv.Itoa(i), wait); err != nil {
 					_, _ = a.finishRun(runID, "error", err.Error())
@@ -332,6 +386,19 @@ func (a *App) execute(botID, runID string) {
 			a.bus.Publish(runID, "tool_result", payload)
 			argJSON, _ := json.Marshal(redacted)
 			_ = a.st.AddRunTool(runID, bot.ID, callRecord(tc.Name, argJSON, body, terr))
+		}
+	}
+	if queueAsks {
+		action, next, qerr := a.finishQueueRound(bot, runID, msgs, false)
+		if qerr != nil {
+			_, _ = a.finishRun(runID, "error", qerr.Error())
+			a.bus.Publish(runID, "error", map[string]any{"run_id": runID, "error": audit.RedactText(qerr.Error())})
+			return
+		}
+		msgs = next
+		if action == "wait" {
+			handedOff = true
+			return
 		}
 	}
 	a.exhaustToolRounds(bot, runID, msgs, rounds, ceil, src)

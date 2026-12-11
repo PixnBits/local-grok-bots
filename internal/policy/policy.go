@@ -158,6 +158,13 @@ type Policy struct {
 	// Broker is off (the default) or hook. hook arms the permission
 	// broker for Claude and for run_shell.
 	Broker string
+	// AskMode is how a native ask affects the run: "block" (default)
+	// suspends the run, "queue" returns a not-run tool result and
+	// continues. Only managed policy may set it. A value in the user
+	// policy file, or any other untrusted layer, is ignored. Managed-only
+	// until CISO review decides whether local or bot policy may set it.
+	// An invalid value is a startup error. It is not treated as queue.
+	AskMode string
 	// BrokerBots, when non-empty, limits Broker == hook to those bots.
 	BrokerBots []string
 	// AllowCeilings is dangerouslyAllowAllPermissionRequestsUpThrough.
@@ -413,6 +420,7 @@ func Defaults() Policy {
 		ClaudeTransport:   TransportMCP,
 		CLIOverrides:      OverridesIgnore,
 		CLIHome:           HomeIsolated,
+		AskMode:           "block",
 		CLIClaudeHome:     HomeAuto,
 		CLIClaudeSandbox:  SandboxRequired,
 		CLILGB:            true,
@@ -1521,8 +1529,28 @@ func NormClaudeTransport(v string) (string, error) {
 // inside Load. A bad broker value or a lowered shipped level does not.
 var errBrokerConfig = errors.New("cli.permission.broker must be off or hook")
 
+// errAskMode rejects a value that is neither block nor queue.
+// An empty value is unset and means block. It is not this error.
+var errAskMode = errors.New("cli.permission.ask_mode must be block or queue")
+
 func hardBrokerErr(err error) bool {
-	return errors.Is(err, errBrokerConfig) || errors.Is(err, errAllowCeiling) || errors.Is(err, errSandboxNode) || errors.Is(err, errOllamaNumCtx) || errors.Is(err, permbroker.ErrClassifierEndpoint) || errors.Is(err, permbroker.ErrDecisionEndpoint) || errors.Is(err, permbroker.ErrDecisionConfig) || errors.Is(err, permbroker.ErrLevelLowered) || errors.Is(err, permbroker.ErrBadLevel)
+	return errors.Is(err, errBrokerConfig) || errors.Is(err, errAskMode) || errors.Is(err, errAllowCeiling) || errors.Is(err, errSandboxNode) || errors.Is(err, errOllamaNumCtx) || errors.Is(err, permbroker.ErrClassifierEndpoint) || errors.Is(err, permbroker.ErrDecisionEndpoint) || errors.Is(err, permbroker.ErrDecisionConfig) || errors.Is(err, permbroker.ErrLevelLowered) || errors.Is(err, permbroker.ErrBadLevel)
+}
+
+// EffectiveAskMode is block or queue. Anything else, including empty, is block.
+func (p Policy) EffectiveAskMode() string {
+	switch strings.ToLower(strings.TrimSpace(p.AskMode)) {
+	case "queue":
+		return "queue"
+	default:
+		return "block"
+	}
+}
+
+// QueueAsks reports that a native ask should return a not-run tool result
+// and let the run continue. The default is false.
+func (p Policy) QueueAsks() bool {
+	return p.EffectiveAskMode() == "queue"
 }
 
 // BrokerHook reports that this bot should use the permission broker.
@@ -1551,6 +1579,22 @@ func (p *Policy) applyBroker(perm *cliPermDoc, trusted bool) error {
 			p.Broker = "hook"
 		default:
 			return errBrokerConfig
+		}
+	}
+	if perm.AskMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*perm.AskMode))
+		switch mode {
+		case "":
+		case "block", "queue":
+			// Managed-only until CISO review. A user or bot policy file
+			// cannot turn queue mode on, and cannot clear a managed value.
+			if trusted {
+				p.AskMode = mode
+			} else {
+				p.Warnings = append(p.Warnings, "cli.permission.ask_mode is ignored; only managed policy can set it")
+			}
+		default:
+			return errAskMode
 		}
 	}
 	if perm.BrokerBots != nil {
@@ -2041,6 +2085,7 @@ type cliPermDoc struct {
 	AllowSessionGrants *bool             `toml:"allow_session_grants" json:"allow_session_grants"`
 	ClaudeTransport    *string           `toml:"claude_transport" json:"claude_transport"`
 	Broker             *string           `toml:"broker" json:"broker"`
+	AskMode            *string           `toml:"ask_mode" json:"ask_mode"`
 	BrokerBots         *[]string         `toml:"broker_bots" json:"broker_bots"`
 	HookPath           *string           `toml:"hook_path" json:"hook_path"`
 	Risk               *[]riskDoc        `toml:"risk" json:"risk"`

@@ -726,7 +726,7 @@ func TestGolden_HookDecisionPostsNoteOnce(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("approve %d %s", res.StatusCode, b)
 	}
-	want := "Notice: request " + okSnap.ID + " was approved; the command shown below as data: " + hookCommandData("echo HOOK_OK")
+	want := "Notice: pending approval resolved. Request " + okSnap.ID + " was approved; the command shown below as data: " + hookCommandData("echo HOOK_OK")
 	gotNotes := notes()
 	if len(gotNotes) != 1 || gotNotes[0] != want {
 		t.Fatalf("note %q", gotNotes)
@@ -751,7 +751,7 @@ func TestGolden_HookDecisionPostsNoteOnce(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("deny %d %s", res.StatusCode, b)
 	}
-	denyWant := "Notice: request " + denySnap.ID + " was denied."
+	denyWant := "Notice: pending approval resolved. Request " + denySnap.ID + " was denied."
 	gotNotes = notes()
 	if len(gotNotes) != 2 || gotNotes[0] != want || gotNotes[1] != denyWant {
 		t.Fatalf("notes %q", gotNotes)

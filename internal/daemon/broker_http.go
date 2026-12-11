@@ -202,14 +202,15 @@ func (a *App) handleBrokerRevokeRule(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleBrokerPending(w http.ResponseWriter, r *http.Request) {
 	if a.broker == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"pending": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{"pending": []any{}, "batches": []any{}})
 		return
 	}
 	items := a.broker.ListPending()
 	for i := range items {
 		items[i].BotName = a.brokerBotName(items[i].BotID)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pending": items})
+	items, batches := permbroker.GroupPending(items)
+	writeJSON(w, http.StatusOK, map[string]any{"pending": items, "batches": batches})
 }
 
 func (a *App) brokerBotName(id string) string {
