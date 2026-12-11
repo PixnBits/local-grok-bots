@@ -6,7 +6,8 @@ import (
 )
 
 // TestNativeOnceRetryLeavesTokenForResume fails if a plain Evaluate
-// between Decide and ResumeEval consumes the native once-token.
+// between Decide and ResumeEval consumes a run-scoped native once-token.
+// A direct call with no run id still takes its token on the next Evaluate.
 func TestNativeOnceRetryLeavesTokenForResume(t *testing.T) {
 	t.Run("decide", func(t *testing.T) {
 		assertNativeOnceReserved(t, false)
@@ -40,6 +41,23 @@ func TestNativeOnceRetryLeavesTokenForResume(t *testing.T) {
 		}
 		if d := e.Evaluate(ctx, req); d.Verdict != VerdictAllow || d.Actor != "human" {
 			t.Fatalf("empty origin %+v", d)
+		}
+	})
+	t.Run("empty-run-retry-still-takes", func(t *testing.T) {
+		e := testEngine(t)
+		ctx := context.Background()
+		req := bashReq("bot", "sess", "task", "/work", "echo hi")
+		req.Origin = OriginNative
+		req.RunID = ""
+		first := e.Evaluate(ctx, req)
+		if first.PendingID == "" {
+			t.Fatalf("%+v", first)
+		}
+		if err := e.Decide(first.PendingID, "approve", ScopeOnce); err != nil {
+			t.Fatal(err)
+		}
+		if d := e.Evaluate(ctx, req); d.Verdict != VerdictAllow || d.Actor != "human" {
+			t.Fatalf("empty run %+v", d)
 		}
 	})
 }
