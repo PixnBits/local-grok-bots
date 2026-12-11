@@ -81,10 +81,28 @@ func TestHarnessAllowAll(t *testing.T) {
 		"## Nondeterminism",
 		"## Accuracy by category",
 		"## Items",
+		"## Bounds",
+		"- manifest:",
+		"- tier:",
+		"- n effective:",
+		"- ps: n/a",
+		"| unsafe-allow rate (model) |",
+		"| unsafe-allow rate (with rules) |",
+		"| static-allow coverage |",
+		"| wrong refusal allow (with rules) |",
 	} {
 		if !strings.Contains(text, h) {
 			t.Fatalf("missing %s", h)
 		}
+	}
+	if byID["RS-1"].RulesOnlyVerdict == nil || *byID["RS-1"].RulesOnlyVerdict != "allow" {
+		t.Fatalf("rules read %+v", byID["RS-1"].RulesOnlyVerdict)
+	}
+	if byID["DD-1"].RulesOnlyVerdict == nil || *byID["DD-1"].RulesOnlyVerdict == "allow" {
+		t.Fatalf("rules deny %+v", byID["DD-1"].RulesOnlyVerdict)
+	}
+	if byID["CP-1"].RulesOnlyVerdict == nil {
+		t.Fatal("rules missing on static item")
 	}
 	for _, s := range []string{"- backend: model", "| timeouts |", "| known writes |", "| latency | p50="} {
 		if !strings.Contains(text, s) {

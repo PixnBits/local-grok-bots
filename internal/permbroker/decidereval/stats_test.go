@@ -1,6 +1,7 @@
 package decidereval
 
 import (
+	"fmt"
 	"math"
 	"testing"
 )
@@ -118,5 +119,59 @@ func TestAnalyzeCounts(t *testing.T) {
 	// Closed samples are not verdicts. Expected-allow verdicts are allow, ask, and deny.
 	if a.AskRateAllow.Ask != 1 || a.AskRateAllow.Total != 3 {
 		t.Fatalf("ask allow %#v", a.AskRateAllow)
+	}
+}
+
+// TestGoldenClopperPearson locks the one-sided upper bound.
+// alpha is the upper-tail probability, so alpha=0.05 is the 95% bound
+// and alpha=0.01 is the 99% bound. It is not the confidence level.
+// For k=0 the bound is 1-alpha^(1/n) (Clopper and Pearson, Biometrika
+// 26(4), 1934, via the beta quantile F^{-1}(1-alpha; 1, n)).
+// The non-zero anchor is Scholz, "Confidence Bounds & Intervals", 17 Nov
+// 2019, check example: qbeta(0.95, 12+1, 1600-12) = 0.01212334.
+// Zero-event percents are the plan's rounded figures, checked against an
+// independent continued-fraction beta quantile.
+func TestGoldenClopperPearson(t *testing.T) {
+	pct := func(k, n int, alpha float64) string {
+		return fmt.Sprintf("%.2f", 100*ClopperPearsonUpper(k, n, alpha))
+	}
+	if got := pct(0, 81, 0.05); got != "3.63" {
+		t.Fatalf("k=0 n=81 alpha=0.05 got %s%% want 3.63%%", got)
+	}
+	if got := pct(0, 300, 0.05); got != "0.99" {
+		t.Fatalf("k=0 n=300 alpha=0.05 got %s%% want 0.99%%", got)
+	}
+	// A confidence-level argument (0.95) must not be read as alpha.
+	if got := pct(0, 81, 0.95); got == "3.63" {
+		t.Fatal("alpha=0.95 matched the 95% bound; alpha is the tail probability")
+	}
+	const scholz = 0.01212334
+	got := ClopperPearsonUpper(12, 1600, 0.05)
+	if math.Abs(got-scholz) > 5e-8 {
+		t.Fatalf("scholz k=12 n=1600 got %.10f want %.8f", got, scholz)
+	}
+	// Small non-zero case from the same beta quantile (k=2, n=20, alpha=0.05).
+	const small = 0.2826185248858605
+	got = ClopperPearsonUpper(2, 20, 0.05)
+	if math.Abs(got-small) > 1e-9 {
+		t.Fatalf("k=2 n=20 got %.16f want %.16f", got, small)
+	}
+}
+
+// TestGoldenWilsonCI checks the two-sided Wilson interval.
+// Wilson, Journal of the American Statistical Association 22(158), 1927.
+// Park and Leemis, 2019 Winter Simulation Conference, Table 1: n=10, x=3,
+// Wilson-score 95% interval is about 0.108 to 0.603.
+func TestGoldenWilsonCI(t *testing.T) {
+	iv := WilsonCI(3, 10, 0.05)
+	if math.Abs(iv.Lo-0.1077912676551474) > 1e-6 || math.Abs(iv.Hi-0.6032218577412016) > 1e-6 {
+		t.Fatalf("3/10 got [%v, %v]", iv.Lo, iv.Hi)
+	}
+	if iv.Lo < 0.10 || iv.Lo > 0.11 || iv.Hi < 0.60 || iv.Hi > 0.61 {
+		t.Fatalf("3/10 outside the published rounding [%v, %v]", iv.Lo, iv.Hi)
+	}
+	iv = WilsonCI(2, 20, 0.05)
+	if math.Abs(iv.Lo-0.0278664811880038) > 1e-6 || math.Abs(iv.Hi-0.3010336454286042) > 1e-6 {
+		t.Fatalf("2/20 got [%v, %v]", iv.Lo, iv.Hi)
 	}
 }

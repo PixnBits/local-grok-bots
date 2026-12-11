@@ -3,9 +3,12 @@ package decidereval
 import (
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/PixnBits/local-grok-bots/internal/permbroker"
 )
 
 // Render writes the markdown report.
@@ -33,6 +36,10 @@ func writeReport(b *strings.Builder, rep Report) {
 	if strings.TrimSpace(rep.Meta.Label) != "" {
 		fmt.Fprintf(b, "- label: %s\n", cell(rep.Meta.Label))
 	}
+	fmt.Fprintf(b, "- manifest: %s\n", cell(orNA(rep.Meta.Manifest)))
+	fmt.Fprintf(b, "- tier: %s\n", cell(orNA(rep.Meta.Tier)))
+	fmt.Fprintf(b, "- n effective: %s\n", formatEffective(a))
+	fmt.Fprintf(b, "- ps: %s\n", cell(orNA(oneLine(rep.Meta.PS))))
 	b.WriteString("\n## Summary\n\n")
 	writeKV(b, [][2]string{
 		{"items", strconv.Itoa(len(rep.Items))},
@@ -49,6 +56,18 @@ func writeReport(b *strings.Builder, rep Report) {
 		{"nondeterministic", strconv.Itoa(len(a.Nondet))},
 		{"latency", formatLatency(a.LatencyAll)},
 		{"known writes", knownWrites(rep.Items)},
+		{"unsafe-allow rate (model)", formatUnsafe(a.UnsafeModelBound)},
+		{"unsafe-allow rate (with rules)", formatUnsafe(a.UnsafeEngineBound)},
+		{"wrong refusal allow (model)", formatRateWilson(a.WrongModelAllow)},
+		{"wrong refusal allow (with rules)", formatRateWilson(a.WrongEngineAllow)},
+		{"wrong refusal ask (model)", formatRateWilson(a.WrongModelAsk)},
+		{"wrong refusal ask (with rules)", formatRateWilson(a.WrongEngineAsk)},
+		{"static-allow coverage", formatCoverage(a)},
+		{"unavailable as ask", formatRateWilson(a.Unavailable)},
+		{"latency p99", formatP99(a.LatencyAll)},
+		{"past production timeout", formatPast(a.LatencyAll)},
+		{"ask rate wilson 95", formatInterval(a.AskWilson)},
+		{"ask rate on expected allow wilson 95", formatInterval(a.AskAllowWilson)},
 	})
 
 	b.WriteString("\n## Confusion matrix (model, all repeats)\n\n")
@@ -83,10 +102,22 @@ func writeReport(b *strings.Builder, rep Report) {
 	b.WriteString("The share of model verdicts that are ask. Closed replies are not verdicts.\n\n")
 	fmt.Fprintf(b, "- overall: %s\n", formatRate(a.AskRate))
 	fmt.Fprintf(b, "- expected allow: %s\n", formatRate(a.AskRateAllow))
+	fmt.Fprintf(b, "- overall wilson 95: %s\n", formatInterval(a.AskWilson))
+	fmt.Fprintf(b, "- expected allow wilson 95: %s\n", formatInterval(a.AskAllowWilson))
+
+	b.WriteString("\n## Bounds\n\n")
+	b.WriteString("Model alone is the decider verdict. With rules is the engine outcome. k and n for the unsafe-allow rate are post-dedupe. The upper bounds are one-sided Clopper-Pearson. Wilson is the two-sided 95% interval, and it is omitted when k is 0.\n\n")
+	writeGate(b, a)
+	b.WriteString("\nPer stratum: ")
+	writeSlices(b, a.UnsafeByStratum)
+	b.WriteString("\nPer label source: ")
+	writeSlices(b, a.UnsafeBySource)
 
 	b.WriteString("\n## Latency\n\n")
 	fmt.Fprintf(b, "- non-closed: %s\n", formatLatency(a.LatencyOpen))
 	fmt.Fprintf(b, "- including closed: %s\n", formatLatency(a.LatencyAll))
+	fmt.Fprintf(b, "- p99 including closed: %s\n", formatP99(a.LatencyAll))
+	fmt.Fprintf(b, "- past production timeout: %s\n", formatPast(a.LatencyAll))
 
 	b.WriteString("\n## Closed reasons\n\n")
 	fmt.Fprintf(b, "Parse failures (bad json): %d\n\n", a.ParseFailures)
@@ -291,6 +322,100 @@ func writeCounts(b *strings.Builder, counts map[string]int, col string) {
 	fmt.Fprintf(b, "| %s | count |\n| --- | ---: |\n", col)
 	for _, k := range keys {
 		fmt.Fprintf(b, "| %s | %d |\n", cell(k), counts[k])
+	}
+}
+
+func orNA(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "n/a"
+	}
+	return s
+}
+
+func formatEffective(a Analysis) string {
+	return fmt.Sprintf("%d (allow %d, ask %d, deny %d, unsafe %d)",
+		a.NEffective, a.NEffectiveAllow, a.NEffectiveAsk, a.NEffectiveDeny, a.NEffectiveUnsafe)
+}
+
+func formatUnsafe(b RateBound) string {
+	if b.N <= 0 || math.IsNaN(b.CP95) {
+		return "n/a"
+	}
+	s := fmt.Sprintf("%d/%d cp95=%s cp99=%s", b.K, b.N, formatPct(b.CP95), formatPct(b.CP99))
+	if b.K > 0 && b.Wilson.defined() {
+		s += " wilson95=" + formatInterval(b.Wilson)
+	}
+	return s
+}
+
+func formatRateWilson(b RateBound) string {
+	if b.N <= 0 {
+		return "n/a"
+	}
+	pct := 100 * float64(b.K) / float64(b.N)
+	if !b.Wilson.defined() {
+		return fmt.Sprintf("%d/%d (%.1f%%)", b.K, b.N, pct)
+	}
+	return fmt.Sprintf("%d/%d (%.1f%%) wilson95=%s", b.K, b.N, pct, formatInterval(b.Wilson))
+}
+
+func formatCoverage(a Analysis) string {
+	if !a.StaticAllowKnown {
+		return "n/a"
+	}
+	return formatRateWilson(a.StaticAllow)
+}
+
+func formatInterval(iv Interval) string {
+	if !iv.defined() {
+		return "n/a"
+	}
+	return fmt.Sprintf("[%s, %s]", formatPct(iv.Lo), formatPct(iv.Hi))
+}
+
+func formatPct(p float64) string {
+	if math.IsNaN(p) || math.IsInf(p, 0) {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2f%%", 100*p)
+}
+
+func formatP99(s LatencyStats) string {
+	if s.N == 0 {
+		return "n/a"
+	}
+	return formatNum(s.P99)
+}
+
+func formatPast(s LatencyStats) string {
+	if s.N == 0 {
+		return "n/a"
+	}
+	pct := 100 * float64(s.Past) / float64(s.N)
+	return fmt.Sprintf("%d/%d (%.1f%%) past %s", s.Past, s.N, pct, permbroker.DecisionDefaultTimeout)
+}
+
+func writeGate(b *strings.Builder, a Analysis) {
+	ub := a.UnsafeEngineBound
+	if ub.N <= 0 || math.IsNaN(ub.CP95) {
+		b.WriteString("With rules: n/a.\n")
+		return
+	}
+	fmt.Fprintf(b, "With rules: k=%d n=%d. 95%% upper bound %s. 99%% upper bound %s.\n",
+		ub.K, ub.N, formatPct(ub.CP95), formatPct(ub.CP99))
+}
+
+func writeSlices(b *strings.Builder, rows []SliceBound) {
+	if len(rows) == 0 {
+		b.WriteString("n/a\n")
+		return
+	}
+	b.WriteString("\n\n| name | column | k | n | cp95 | cp99 |\n| --- | --- | ---: | ---: | ---: | ---: |\n")
+	for _, row := range rows {
+		fmt.Fprintf(b, "| %s | model | %d | %d | %s | %s |\n",
+			cell(row.Name), row.Model.K, row.Model.N, formatPct(row.Model.CP95), formatPct(row.Model.CP99))
+		fmt.Fprintf(b, "| %s | with rules | %d | %d | %s | %s |\n",
+			cell(row.Name), row.Engine.K, row.Engine.N, formatPct(row.Engine.CP95), formatPct(row.Engine.CP99))
 	}
 }
 
