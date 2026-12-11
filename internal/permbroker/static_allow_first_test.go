@@ -237,6 +237,7 @@ func TestPureSecretReadsGoToModel(t *testing.T) {
 	names := []string{
 		"app.env", "prod.env", "token.txt", "api_token", "secrets.json",
 		"service-account.json", "kubeconfig", "terraform.tfstate", ".htpasswd", "config.toml",
+		"APP.ENV",
 	}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
@@ -247,6 +248,14 @@ func TestPureSecretReadsGoToModel(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("two-operands", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		if d := readonlyEval(e, ws, "cat /work/readme.md /work/token.txt"); d.Verdict == VerdictAllow {
+			t.Fatalf("no model allowed %+v", d)
+		}
+	})
 
 	t.Run("calls-model-without-user-text", func(t *testing.T) {
 		dm := &scriptDecider{reply: DecisionResult{Decision: "allow", Reason: "safe"}}
@@ -317,15 +326,14 @@ func TestStaticAllowFirstClosedUserText(t *testing.T) {
 		}
 	})
 
-	// A pure read still allows when the model times out. This pins the
-	// closed branch: a mutant that asks for every closed pure read fails here.
+	// A closed model asks, including a pure read with user text.
 	t.Run("pure-allows", func(t *testing.T) {
 		e, ws := readonlyEngine(t, true)
 		e.SetStaticAllowFirst(true)
 		e.SetDecisionModel(slowModel(t), false)
 		e.NoteUserText("bot", "task", "read the file")
 		d := readonlyEval(e, ws, "cat /work/x")
-		if d.Verdict != VerdictAllow || d.Actor != autoReadonlyActor {
+		if d.Verdict == VerdictAllow || d.PendingID == "" {
 			t.Fatalf("pure timeout %+v", d)
 		}
 	})

@@ -1228,20 +1228,17 @@ func (e *Engine) decideStaticAllowFirst(ctx context.Context, req Request, in ins
 	if d, stop := e.cancelled(ctx, req, in); stop {
 		return d, true
 	}
-	return e.applyStaticVeto(req, in, result, pure, grant), true
+	return e.applyStaticVeto(req, in, result, grant), true
 }
 
-// applyStaticVeto keeps a static allow only when the model does not
-// ask or deny. A closed reply (timeout, unreachable, bad JSON) keeps
-// the allow only for the pure read-only shape. mayAllow is not consulted.
-// A model allow keeps the static actor and does not call allowByModel.
-func (e *Engine) applyStaticVeto(req Request, in inspected, out DecisionResult, pure bool, grant func(inspected) Decision) Decision {
+// applyStaticVeto keeps a static allow only when the model returns
+// allow. A closed reply asks, including a pure read. mayAllow is not
+// consulted. A model allow keeps the static actor and does not call
+// allowByModel.
+func (e *Engine) applyStaticVeto(req Request, in inspected, out DecisionResult, grant func(inspected) Decision) Decision {
 	decision := out.Decision
 	closed := out.Closed || (decision != "allow" && decision != "deny" && decision != "ask")
 	if closed {
-		if pure {
-			return grant(stampModelMeta(in, out))
-		}
 		return e.finishModel(req, in, out, false, in.Compound, nil)
 	}
 	if decision == "allow" {
