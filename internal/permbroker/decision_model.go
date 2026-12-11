@@ -1076,6 +1076,20 @@ func decisionReasonCode(raw json.RawMessage) (string, error) {
 	}
 }
 
+// SetStaticAllowFirst stores decision_model.static_allow_first.
+// Only managed policy may set the key. The default is false. A user
+// or bot policy file cannot turn it on. Off, an enabled model stays
+// terminal. On, a static allow is decided before the model, and the
+// model can only veto that allow.
+func (e *Engine) SetStaticAllowFirst(on bool) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.staticAllowFirst = on
+	e.mu.Unlock()
+}
+
 // SetDecisionModel installs the decision stage. A nil decider turns it
 // off. mayAllow is ignored when the decider is nil, and it is also
 // ignored by applyModelDecision unless the command itself may be allowed.
@@ -1144,6 +1158,96 @@ func (e *Engine) applyModelDecision(req Request, in inspected, out DecisionResul
 // an ask. An allow stands only when every non-readonly part is eligible.
 func (e *Engine) applyCompoundModel(req Request, in inspected, out DecisionResult, mayAllow bool, parts []compoundPiece) Decision {
 	return e.finishModel(req, in, out, mayAllow, true, parts)
+}
+
+// decideStaticAllowFirst runs when static_allow_first is on.
+// handled is false when the command is not a ceiling or read-only
+// allow, so Evaluate keeps the existing model path. A model allow
+// keeps that static actor. model_may_allow is not consulted, and this
+// path never turns an ask or a deny into an allow. A model ask or deny
+// vetoes the static allow. With no model, only a pure cat/ls/head stands.
+func (e *Engine) decideStaticAllowFirst(ctx context.Context, req Request, in inspected, locked *bool, unlock func()) (Decision, bool) {
+	if e == nil || strings.TrimSpace(req.ResumeID) != "" {
+		return Decision{}, false
+	}
+	ceiling, ceilOK := e.ceilingMatch(req, in)
+	readOK := e.autoReadonlyMatch(req, in)
+	if !ceilOK && !readOK {
+		return Decision{}, false
+	}
+	pure := e.pureReadonlyShape(req, in)
+	untrusted := false
+	if e.userText != nil {
+		untrusted = strings.TrimSpace(e.userText[req.BotID]) != ""
+	}
+	grant := func(in inspected) Decision {
+		if ceilOK {
+			return e.allowByCeiling(req, in, ceiling)
+		}
+		if in.Compound {
+			in.AuditParts = e.readonlyCompoundAudit(req, in)
+		}
+		return e.allowByAutoReadonly(req, in)
+	}
+	// A pure workspace read with no user text skips the model.
+	// Anything else needs a veto. No model means only the pure shape
+	// still allows; every other static candidate asks.
+	if pure && !untrusted {
+		return grant(in), true
+	}
+	if e.decider == nil {
+		if pure {
+			return grant(in), true
+		}
+		return e.ask(req, in), true
+	}
+	decider := e.decider
+	root := e.needInfoRoot(req)
+	input := e.decisionInputLocked(req, in)
+	// A compound has no single argv. The veto has to see each part.
+	// An empty part list cannot be shown, so the static allow does not stand.
+	if in.Compound {
+		if len(in.Parts) == 0 {
+			return e.ask(req, in), true
+		}
+		ws := e.decisionWorkspace(req)
+		parts := make([]DecisionPart, len(in.Parts))
+		for i, p := range in.Parts {
+			parts[i] = DecisionPart{
+				Argv:     append([]string(nil), p.Argv...),
+				Readonly: readonlyPart(p.Argv, req.Cwd, ws),
+			}
+		}
+		input = e.decisionInputParts(req, in, parts)
+	}
+	unlock()
+	result := e.callModelStage(ctx, decider, req, in, input, root)
+	e.mu.Lock()
+	*locked = true
+	in = stampModelMeta(in, result)
+	if d, stop := e.cancelled(ctx, req, in); stop {
+		return d, true
+	}
+	return e.applyStaticVeto(req, in, result, pure, grant), true
+}
+
+// applyStaticVeto keeps a static allow only when the model does not
+// ask or deny. A closed reply (timeout, unreachable, bad JSON) keeps
+// the allow only for the pure read-only shape. mayAllow is not consulted.
+// A model allow keeps the static actor and does not call allowByModel.
+func (e *Engine) applyStaticVeto(req Request, in inspected, out DecisionResult, pure bool, grant func(inspected) Decision) Decision {
+	decision := out.Decision
+	closed := out.Closed || (decision != "allow" && decision != "deny" && decision != "ask")
+	if closed {
+		if pure {
+			return grant(stampModelMeta(in, out))
+		}
+		return e.finishModel(req, in, out, false, in.Compound, nil)
+	}
+	if decision == "allow" {
+		return grant(stampModelMeta(in, out))
+	}
+	return e.finishModel(req, in, out, false, in.Compound, nil)
 }
 
 func (e *Engine) finishModel(req Request, in inspected, out DecisionResult, mayAllow, compound bool, parts []compoundPiece) Decision {

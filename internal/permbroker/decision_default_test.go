@@ -116,6 +116,9 @@ func TestDecisionDefaultReadonlyDenyAsks(t *testing.T) {
 	}
 }
 
+// TestDecisionDefaultClosedAsks keeps the default order.
+// static_allow_first is off, so a model failure does not fall through
+// to a read-only allow.
 func TestDecisionDefaultClosedAsks(t *testing.T) {
 	t.Run("garbage", func(t *testing.T) {
 		dm, _ := decisionServer(t, "garbage")

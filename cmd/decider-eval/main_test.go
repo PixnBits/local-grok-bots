@@ -25,6 +25,17 @@ func TestBackendFlag(t *testing.T) {
 	}
 }
 
+func TestStaticAllowFirstFlagHelp(t *testing.T) {
+	var errb strings.Builder
+	err := run([]string{"-h"}, io.Discard, &errb)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errb.String(), "-static-allow-first") {
+		t.Fatal(errb.String())
+	}
+}
+
 func TestRepeatsDefault(t *testing.T) {
 	var errb strings.Builder
 	err := run([]string{"-h"}, io.Discard, &errb)

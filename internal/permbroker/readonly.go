@@ -50,6 +50,30 @@ func (e *Engine) staticReadonlyShape(req Request, in inspected) bool {
 	return readonlyCommandOK(commandRaw(in), req.Cwd, ws)
 }
 
+// pureReadonlyShape is the static-allow-first skip set: one cat, ls, or
+// head of workspace paths, and no redirect. User text is not part of
+// the shape. The auto-allow toggle is not part of it either. The caller
+// still requires a ceiling or a read-only auto-allow before this can
+// allow a command.
+func (e *Engine) pureReadonlyShape(req Request, in inspected) bool {
+	if e == nil || in.Compound || !e.staticReadonlyShape(req, in) {
+		return false
+	}
+	if commandHasRedirect(commandRaw(in)) {
+		return false
+	}
+	if len(in.Argv) == 0 {
+		return false
+	}
+	switch baseName(in.Argv[0]) {
+	case "cat", "ls", "head":
+	default:
+		return false
+	}
+	_, _, ok := readFileShape(in.Argv)
+	return ok
+}
+
 // readonlyCommandOK is true when every part is in the fixed set and every
 // path stays inside workspace. One leading cd /work or cd /work/<sub>
 // joined by && is peeled first. Its target must stay inside.
