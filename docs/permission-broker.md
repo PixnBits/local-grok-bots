@@ -163,15 +163,18 @@ pending id exists, the refusal says it timed out awaiting a decision
 and the user can approve or retry.
 
 On an ask, the daemon records a pending item and the hook denies with
-`pending approval <id>; retry the identical command after approval`. The
-hook does not wait. Its audit row is decision `ask`, actor `policy`.
+`pending approval <id>; do not retry the identical command until told approved`.
+The hook does not wait. Its audit row is decision `ask`, actor `policy`.
+When the person decides, `notifyHook` posts `Notice: pending approval resolved`.
 
-For a native `run_shell` ask, the run stays `waiting`: it is paused until
-a person approves or denies the pending card, and nothing runs meanwhile.
-Approve resumes the same run once. Deny tells the model `denied by user`
-and the run continues. A new user message, Stop, or deleting the bot
-cancels a waiting run. A run that cannot be resumed is failed and the bot
-returns to idle.
+For a native `run_shell` ask, `cli.permission.ask_mode` chooses what the
+run does. `block` (the default) leaves the run `waiting` until a person
+approves or denies that card, and nothing runs meanwhile. `queue` (managed
+policy only) returns a not-run tool result and lets later allows in that
+run proceed; the run waits only when nothing is left but pending asks.
+Approve runs the saved call once. Deny tells the model `denied by user`.
+A new user message, Stop, or deleting the bot cancels a waiting run. A run
+that cannot be resumed is failed and the bot returns to idle.
 
 Paused calls are saved under `DATA/permbroker/checkpoints/`. They are
 signed with a key at `DATA/permbroker/checkpoint.key` (mode 0600 in a
@@ -1099,6 +1102,9 @@ accepts `application/octet-stream` audio and keeps its origin check.
   `critical_reason` is card copy when a path made the level critical,
   for example `Reads outside the workspace: /` or `Touches your home
   directory`. The level stays critical. `created_at` is the age.
+  The response also includes `batches`, one entry per bot and run
+  (`batch_id`, `bot_id`, `run_id`, `ids`). Each item has `batch_id`.
+  An item with an empty `run_id` is its own batch.
 - `POST /api/permbroker/pending/{id}` with `{"decision":"approve","scope":"once"}`
   or `"decision":"deny"`. `scope` is `once`, `task`, `bot`, or `global`.
   A deny does not end the run.
@@ -1109,7 +1115,9 @@ accepts `application/octet-stream` audio and keeps its origin check.
   id does not refuse the rest.
 - `POST /api/permbroker/pending/approve-all` uses the same body and the
   same per-item result, with `approved` instead of `denied`. Each
-  accepted id is approved once.
+  accepted id is approved once. A critical item, or an item with
+  `git_reason`, is skipped and stays pending. It is not approved by
+  approve-all.
 - `POST /api/permbroker/hook/repin` records the current hook file as the
   pin. Policy publish does not do this. The call is audited. A hook that
   is missing or not safe to run is refused and the old pin stays.

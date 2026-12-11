@@ -77,9 +77,9 @@ func policyDecisions(raw, decision string) int {
 	return n
 }
 
-// TestGolden_ApproveAllCriticalIsBindNotToken fails if approve-all stores
-// a once-token for a native critical item. takeToken still refuses critical,
-// so the check is the engine state and a second ResumeEval.
+// TestGolden_ApproveAllCriticalIsBindNotToken fails if approve-all approves
+// a native critical item. That item stays pending. An individual approve
+// still stores a resume bind, not a once-token, and ResumeEval allows once.
 func TestGolden_ApproveAllCriticalIsBindNotToken(t *testing.T) {
 	e := testEngine(t)
 	ctx := context.Background()
@@ -90,8 +90,18 @@ func TestGolden_ApproveAllCriticalIsBindNotToken(t *testing.T) {
 		t.Fatalf("%+v", first)
 	}
 	rep, err := e.ApproveAll([]string{first.PendingID})
-	if err != nil || rep.OKCount != 1 || !rep.Results[0].OK {
+	if err != nil || rep.OKCount != 0 || rep.Skipped != 1 || rep.Approved != 0 || len(rep.Results) != 1 || rep.Results[0].OK || rep.Results[0].Error != ErrScope.Error() {
 		t.Fatalf("%v %+v", err, rep)
+	}
+	if len(e.tokens) != 0 || len(e.binds) != 0 {
+		t.Fatalf("tokens %d binds %d", len(e.tokens), len(e.binds))
+	}
+	e.ReleasePending(first.PendingID)
+	if pending := e.ListPending(); len(pending) != 1 || pending[0].ID != first.PendingID {
+		t.Fatalf("critical item was buried %+v", pending)
+	}
+	if err := e.Decide(first.PendingID, "approve", ScopeOnce); err != nil {
+		t.Fatal(err)
 	}
 	if len(e.tokens) != 0 {
 		t.Fatalf("once-token %d", len(e.tokens))

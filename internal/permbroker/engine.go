@@ -196,6 +196,19 @@ type Pending struct {
 	GitReason  string        `json:"git_reason,omitempty"`
 	Origin     string        `json:"origin,omitempty"`
 	JobID      string        `json:"job_id,omitempty"`
+	// BatchID groups cards for one bot and run. Empty run ids stay separate.
+	BatchID string `json:"batch_id,omitempty"`
+	// RunStatus is the run row at list time. error and cancelled are omitted
+	// by the pending API. The field is still set for the statuses that remain.
+	RunStatus string `json:"run_status,omitempty"`
+}
+
+// PendingBatch is one bot+run group of pending ids, in list order.
+type PendingBatch struct {
+	BatchID string   `json:"batch_id"`
+	BotID   string   `json:"bot_id"`
+	RunID   string   `json:"run_id"`
+	IDs     []string `json:"ids"`
 }
 
 // PendingPart is one command inside a pending card.
@@ -1879,7 +1892,38 @@ func (e *Engine) finishAsk(req Request, in inspected, pendingID string) Decision
 }
 
 func pendingReason(id string) string {
-	return "pending approval " + id + "; retry the identical command after approval"
+	return "pending approval " + id + "; do not retry the identical command until told approved"
+}
+
+// PendingBatchKey is the card group for one item. An empty run id does not
+// merge with other items: each of those is its own batch.
+func PendingBatchKey(botID, runID, itemID string) string {
+	if strings.TrimSpace(runID) == "" {
+		return botID + "/item/" + itemID
+	}
+	return botID + "/" + runID
+}
+
+// GroupPending sets BatchID and returns groups in first-seen order.
+// Items with the same bot and run share a batch. Items with no run id do not.
+func GroupPending(items []Pending) ([]Pending, []PendingBatch) {
+	out := append([]Pending(nil), items...)
+	batches := make([]PendingBatch, 0)
+	index := map[string]int{}
+	for i := range out {
+		key := PendingBatchKey(out[i].BotID, out[i].RunID, out[i].ID)
+		out[i].BatchID = key
+		n, ok := index[key]
+		if !ok {
+			index[key] = len(batches)
+			batches = append(batches, PendingBatch{
+				BatchID: key, BotID: out[i].BotID, RunID: out[i].RunID, IDs: []string{out[i].ID},
+			})
+			continue
+		}
+		batches[n].IDs = append(batches[n].IDs, out[i].ID)
+	}
+	return out, batches
 }
 
 // ListPending returns redacted copies of the open items.
@@ -2211,6 +2255,15 @@ func (e *Engine) ApproveAll(ids []string) (BatchReport, error) {
 		if item.Ruleset != e.rules.Version {
 			e.bury(item)
 			rep.Results = append(rep.Results, BatchItem{ID: id, Error: ErrStale.Error()})
+			rep.Skipped++
+			continue
+		}
+		// Approve-all never covers a critical command or a hard git ask.
+		// The item stays pending for an individual decision. The native
+		// critical bind below is unchanged for a path that does not hit
+		// this skip.
+		if item.Level == LevelCritical || strings.TrimSpace(item.GitReason) != "" {
+			rep.Results = append(rep.Results, BatchItem{ID: id, Error: ErrScope.Error()})
 			rep.Skipped++
 			continue
 		}

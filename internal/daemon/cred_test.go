@@ -531,7 +531,13 @@ func TestStartupRemovesStaleGrokLogin(t *testing.T) {
 }
 
 func TestDeleteBotRemovesGrokLogin(t *testing.T) {
-	home := t.TempDir()
+	// HOME has to sit on the same filesystem as DataDir. newApp uses /tmp.
+	// t.TempDir follows GOTMPDIR, and os.Link returns EXDEV across devices.
+	home, err := os.MkdirTemp("/tmp", "lgbhome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Setenv("HOME", home)
 	real := filepath.Join(home, ".grok", "auth.json")
 	if err := os.MkdirAll(filepath.Dir(real), 0o700); err != nil {

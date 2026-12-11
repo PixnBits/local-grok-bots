@@ -7415,6 +7415,7 @@ function batchCount(okCount, sent) {
 function batchResultCopy(kind, okCount, skipped, bot) {
   const ok = Number(okCount) || 0;
   const skip = Number(skipped) || 0;
+  if (kind === "approve" && ok === 0) return "Could not run these requests.";
   if (skip > 0) return ok + " done, " + skip + " already answered.";
   if (kind === "approve") return "Approved " + ok + " requests.";
   return denyAllToast(ok, bot);
@@ -8265,15 +8266,19 @@ function renderApprovalCard(item, mode) {
     const group = key ? (approvalItems || []).filter(function (other) { return identicalKey(other) === key; }) : [];
     if (group.length > 1 && firstIdenticalId(approvalItems, item) === item.id) {
       const ids = group.map(function (g) { return g.id; });
+      const approveIds = approveAllIds(group);
       const busy = !!(batchFlight && ids.some(function (id) { return batchFlight.ids[id]; }));
-      const all = btn("secondary", "Approve all " + group.length);
-      all.setAttribute("data-appr-focus", prefix + "approve-all:" + item.id);
-      setAriaDisabled(all, down || busy);
-      all.addEventListener("click", function (ev) {
-        if (all.getAttribute("aria-disabled") === "true" || batchFlight) { ev.preventDefault(); return; }
-        if (guardAnswer(ev)) return;
-        postBatch("approve", ids, item);
-      });
+      if (approveIds.length > 1) {
+        const all = btn("secondary", "Approve all " + approveIds.length);
+        all.setAttribute("data-appr-focus", prefix + "approve-all:" + item.id);
+        setAriaDisabled(all, down || busy);
+        all.addEventListener("click", function (ev) {
+          if (all.getAttribute("aria-disabled") === "true" || batchFlight) { ev.preventDefault(); return; }
+          if (guardAnswer(ev)) return;
+          postBatch("approve", approveIds, item);
+        });
+        bar.append(all);
+      }
       const denyAll = btn("appr-deny-line", "Deny all " + group.length);
       denyAll.setAttribute("data-appr-focus", prefix + "deny-all:" + item.id);
       const desc = el("p", "appr-src", denyAllDesc(group.length, itemBot(item)));
@@ -8285,7 +8290,7 @@ function renderApprovalCard(item, mode) {
         if (guardAnswer(ev)) return;
         postBatch("deny", ids, item);
       });
-      bar.append(all, denyAll, desc);
+      bar.append(denyAll, desc);
     }
   }
   const deny = btn(actions.deny === "fill" ? "appr-deny-fill appr-deny" : "appr-deny-line appr-deny", "Deny");
@@ -8647,6 +8652,87 @@ function applyQueueFocus(panel) {
   const heading = $("#approvals-title");
   if (heading) heading.focus();
 }
+function keepQueueCard(item) {
+  if (!item) return false;
+  const st = String(item.run_status || "");
+  return st !== "error" && st !== "cancelled";
+}
+function approvalBatchKey(item) {
+  if (!item) return "";
+  if (item.batch_id) return String(item.batch_id);
+  const bot = String(item.bot_id || "");
+  const run = String(item.run_id || "");
+  if (!run) return bot + "/item/" + String(item.id || "");
+  return bot + "/" + run;
+}
+function groupApprovalBatches(items) {
+  const order = [];
+  const groups = {};
+  (items || []).forEach(function (item) {
+    const key = approvalBatchKey(item);
+    if (!groups[key]) {
+      groups[key] = [];
+      order.push(key);
+    }
+    groups[key].push(item);
+  });
+  return order.map(function (key) { return { key: key, items: groups[key] }; });
+}
+function approveAllCovers(item) {
+  if (!item) return false;
+  if (String(item.level || "") === "critical") return false;
+  if (String(item.git_reason || "").trim()) return false;
+  return true;
+}
+function approveAllIds(items) {
+  return (items || []).filter(approveAllCovers).map(function (item) { return item.id; });
+}
+function renderRunBatchCard(items, mode) {
+  const first = items[0] || {};
+  const card = el("section", "appr-batch");
+  card.setAttribute("data-batch", approvalBatchKey(first));
+  const head = el("div", "appr-batch-h");
+  const title = el("h3", "", "Pending for this run");
+  title.setAttribute("data-appr-focus", "batch:" + approvalBatchKey(first));
+  head.append(title, el("span", "", String(items.length) + " waiting"));
+  card.append(head);
+  items.forEach(function (item) { card.append(renderApprovalCard(item, mode)); });
+  const ids = items.map(function (item) { return item.id; });
+  const approveIds = approveAllIds(items);
+  const down = approvalsUnreachable();
+  const busy = !!(batchFlight && ids.some(function (id) { return batchFlight.ids[id]; }));
+  const bar = el("div", "appr-actions");
+  if (approveIds.length > 1) {
+    const all = btn("secondary", "Approve all " + approveIds.length);
+    all.setAttribute("data-appr-focus", "batch-approve:" + approvalBatchKey(first));
+    setAriaDisabled(all, down || busy);
+    all.addEventListener("click", function (ev) {
+      if (all.getAttribute("aria-disabled") === "true" || batchFlight) { ev.preventDefault(); return; }
+      if (guardAnswer(ev)) return;
+      postBatch("approve", approveIds, first);
+    });
+    bar.append(all);
+  }
+  if (ids.length > 1) {
+    const denyAll = btn("appr-deny-line", "Deny all " + ids.length);
+    denyAll.setAttribute("data-appr-focus", "batch-deny:" + approvalBatchKey(first));
+    setAriaDisabled(denyAll, down || busy);
+    denyAll.addEventListener("click", function (ev) {
+      if (denyAll.getAttribute("aria-disabled") === "true" || batchFlight) { ev.preventDefault(); return; }
+      if (guardAnswer(ev)) return;
+      postBatch("deny", ids, first);
+    });
+    bar.append(denyAll);
+  }
+  if (bar.childNodes.length) card.append(bar);
+  return card;
+}
+function appendApprovalBatches(host, items, mode) {
+  groupApprovalBatches((items || []).filter(keepQueueCard)).forEach(function (batch) {
+    if (batch.items.length < 2) host.append(renderApprovalCard(batch.items[0], mode));
+    else host.append(renderRunBatchCard(batch.items, mode));
+  });
+}
 function renderApprovals() {
   syncFreeze();
   reconcileQueue();
@@ -8701,7 +8787,7 @@ function renderApprovals() {
   if (state.view === "rules") paintRules();
   if (!panel || !body) return;
   const sig = [
-    items.map(function (i) { return [i.id, i.level, i.ruleset, i.suggest_always ? 1 : 0, i.compound ? 1 : 0].join(":"); }).join("|"),
+    items.map(function (i) { return [i.id, i.level, i.ruleset, i.run_id || "", i.batch_id || "", i.git_reason || "", i.suggest_always ? 1 : 0, i.compound ? 1 : 0].join(":"); }).join("|"),
     uiRev,
     approvalsUnreachable() ? 1 : 0,
     queueOpen ? 1 : 0,
@@ -8725,13 +8811,6 @@ function renderApprovals() {
   const byId = {};
   items.forEach(function (item) { byId[item.id] = item; });
   body.replaceChildren();
-  const rankCount = {};
-  ids.forEach(function (id) {
-    const item = byId[id];
-    if (!item) return;
-    const rank = approvalRank(item.level);
-    rankCount[rank] = (rankCount[rank] || 0) + 1;
-  });
   if (!items.length) {
     const empty = el("div", "appr-empty");
     const heading = el("h3", "", EMPTY_QUEUE_TITLE);
@@ -8741,17 +8820,9 @@ function renderApprovals() {
     empty.append(heading, el("p", "", EMPTY_QUEUE_BODY));
     body.append(empty);
   } else {
-    let lastRank = -1;
-    ids.forEach(function (id) {
-      const item = byId[id];
-      if (!item) return;
-      const rank = approvalRank(item.level);
-      if (rank !== lastRank) {
-        body.append(el("h3", "appr-group", groupCountLabel(rank, rankCount[rank])));
-        lastRank = rank;
-      }
-      body.append(renderApprovalCard(item, "queue"));
-    });
+    const ordered = [];
+    ids.forEach(function (id) { if (byId[id]) ordered.push(byId[id]); });
+    appendApprovalBatches(body, ordered, "queue");
   }
   renderRecords(body);
   if (applyIntendedFocus(panel)) return;
@@ -8770,7 +8841,7 @@ function renderBrokerThread() {
   const restore = active && host.contains(active) && active.getAttribute ? (active.getAttribute("data-appr-focus") || "") : "";
   threadSig = sig;
   host.replaceChildren();
-  mine.forEach(function (item) { host.append(renderApprovalCard(item, "thread")); });
+  appendApprovalBatches(host, mine, "thread");
   if (approvals.intendedFocus && String(approvals.intendedFocus).indexOf("t:") === 0) applyIntendedFocus(host);
   else if (restore && !typingFocus()) {
     const back = findByAttr(host, "data-appr-focus", restore);
@@ -9393,7 +9464,7 @@ async function pollApprovals() {
     } else if (pending.status === 200) {
       approvals.netDown = false;
       approvals.polled = true;
-      hookItems = (pending.data && pending.data.pending) || [];
+      hookItems = ((pending.data && pending.data.pending) || []).filter(keepQueueCard);
     } else if (pending.status === 403 || pending.status === 404) {
       approvals.netDown = false;
       approvals.polled = true;

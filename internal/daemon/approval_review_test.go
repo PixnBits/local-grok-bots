@@ -218,7 +218,7 @@ func TestHookNoteIsDataNotUserRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Notice: request " + d.PendingID + " was approved; the command shown below as data: " + hookCommandData(cmd)
+	want := "Notice: pending approval resolved. Request " + d.PendingID + " was approved; the command shown below as data: " + hookCommandData(cmd)
 	var notes []store.Message
 	for _, m := range msgs {
 		if m.Kind == store.KindHookNote {

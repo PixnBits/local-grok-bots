@@ -86,6 +86,10 @@ idle_timeout_minutes = 30
 # not abandon the tool call at the reminder.
 prompt_timeout = "10m"
 # max_prompt_timeout = "30m"       # managed only
+# ask_mode is block (default) or queue. Only managed policy may set it.
+# queue returns a not-run tool result and continues the run. block suspends
+# on the ask. A value in the user policy file is ignored.
+# ask_mode = "block"               # managed only
 
 [ollama]
 # Whole Ollama run, all tool rounds. Default 10m. This is the backstop.

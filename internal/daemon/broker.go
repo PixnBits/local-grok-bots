@@ -773,11 +773,16 @@ func (a *App) gateShell(ctx context.Context, bot store.Bot, command string) (boo
 	if cerr != nil {
 		return false, cerr
 	}
-	// A resumed native call was already re-evaluated. The slot is one
-	// command, and shellExecRel still runs before the jail.
+	// A resumed native call was already re-evaluated. Its pending id owns
+	// one slot, and shellExecRel still runs before the jail. Another
+	// caller does not take that slot or its once-token.
 	if a.takeShellOnce(ctx, bot.ID, command, cwd) {
 		a.noteShellPlan(bot.ID, plan)
 		return true, nil
+	}
+	if a.shellOnceForeign(ctx, bot.ID, command, cwd) {
+		a.clearShellPlan(bot.ID)
+		return false, &toolDeniedError{detail: toolDeniedMarker}
 	}
 	d := a.broker.Evaluate(ctx, permbroker.Request{
 		BotID: bot.ID, SessionID: "shell:" + bot.ID, RunID: runIDFrom(ctx),

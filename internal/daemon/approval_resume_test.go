@@ -217,8 +217,12 @@ func shellOnceArmed(app *App, botID string) bool {
 	}
 	app.shellCwdMu.Lock()
 	defer app.shellCwdMu.Unlock()
-	_, ok := app.shellOnce[botID]
-	return ok
+	for _, slot := range app.shellOnce {
+		if slot.botID == botID {
+			return true
+		}
+	}
+	return false
 }
 
 // waitSavedShellStarts waits until run_shell starts reach before+want, then
@@ -562,8 +566,11 @@ func TestGolden_TamperedCheckpointRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, b := r.decide(card.ID, "approve", "once")
-	if res.StatusCode != 200 {
+	if res.StatusCode != http.StatusConflict {
 		t.Fatalf("decide %d %s", res.StatusCode, b)
+	}
+	if strings.Contains(strings.ToLower(string(b)), "approved") {
+		t.Fatalf("refused decide said approved: %s", b)
 	}
 	if shellOKCount(t, r.app, r.bot.ID) != 0 {
 		t.Fatalf("tampered checkpoint ran\n%s", shellEndDetail(t, r.app, r.bot.ID))
@@ -628,8 +635,11 @@ func TestGolden_CwdRecheckRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, b := r.decide(card.ID, "approve", "once")
-	if res.StatusCode != 200 {
+	if res.StatusCode != http.StatusConflict {
 		t.Fatalf("approve %d %s", res.StatusCode, b)
+	}
+	if strings.Contains(strings.ToLower(string(b)), "approved") {
+		t.Fatalf("refused decide said approved: %s", b)
 	}
 	if shellOKCount(t, r.app, r.bot.ID) != 0 {
 		t.Fatalf("cwd failure still ran\n%s", shellEndDetail(t, r.app, r.bot.ID))
@@ -726,7 +736,7 @@ func TestGolden_HookDecisionPostsNoteOnce(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("approve %d %s", res.StatusCode, b)
 	}
-	want := "Notice: request " + okSnap.ID + " was approved; the command shown below as data: " + hookCommandData("echo HOOK_OK")
+	want := "Notice: pending approval resolved. Request " + okSnap.ID + " was approved; the command shown below as data: " + hookCommandData("echo HOOK_OK")
 	gotNotes := notes()
 	if len(gotNotes) != 1 || gotNotes[0] != want {
 		t.Fatalf("note %q", gotNotes)
@@ -751,7 +761,7 @@ func TestGolden_HookDecisionPostsNoteOnce(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("deny %d %s", res.StatusCode, b)
 	}
-	denyWant := "Notice: request " + denySnap.ID + " was denied."
+	denyWant := "Notice: pending approval resolved. Request " + denySnap.ID + " was denied."
 	gotNotes = notes()
 	if len(gotNotes) != 2 || gotNotes[0] != want || gotNotes[1] != denyWant {
 		t.Fatalf("notes %q", gotNotes)

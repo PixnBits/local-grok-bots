@@ -126,7 +126,7 @@ func TestHookPassesPendingApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	const reason = "pending approval p_abc; retry the identical command after approval"
+	const reason = "pending approval p_abc; do not retry the identical command until told approved"
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
