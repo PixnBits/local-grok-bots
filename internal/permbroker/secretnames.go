@@ -104,6 +104,43 @@ var secretNames = []secretPat{
 	// They are exact pure-only names, not a class of toml or account files.
 	{"service-account.json", secretExact, secretPure},
 	{"config.toml", secretExact, secretPure},
+
+	// More pure-only names. They do not grow the protected list, the
+	// secret-ask list, or the ceiling, and they are not a toml suffix.
+	{"service-account", secretContains, secretPure},
+	{"service_account", secretContains, secretPure},
+	{"serviceaccount", secretContains, secretPure},
+	{"adminsdk", secretContains, secretPure},
+	{"sa.json", secretExact, secretPure},
+	{"id_rsa", secretPrefix, secretPure},
+	{"terraform.tfvars", secretExact, secretPure},
+	{".my.cnf", secretExact, secretPure},
+	{".s3cfg", secretExact, secretPure},
+	{".boto", secretExact, secretPure},
+	{".bash_history", secretExact, secretPure},
+	{"database.yml", secretExact, secretPure},
+	{"docker-config.json", secretExact, secretPure},
+	{"gcp-key.json", secretExact, secretPure},
+	{"wp-config.php", secretExact, secretPure},
+	{"settings.py", secretExact, secretPure},
+}
+
+// pureSecretPath is true when any spelled segment is a pure-secret name.
+// A directory such as secrets/db.txt counts. The caller may pass any case.
+func pureSecretPath(p string) bool {
+	p = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))
+	if p == "" {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		if pureSecretBase(seg) {
+			return true
+		}
+	}
+	return false
 }
 
 func secretNameHit(base string, use secretUse) bool {
