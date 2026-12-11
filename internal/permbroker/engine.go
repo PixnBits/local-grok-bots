@@ -79,6 +79,16 @@ type Request struct {
 	// one-shot bind for that pending id, or denies. It does not open a
 	// new pending item. The checkpoint is not authority.
 	ResumeID string
+	// eval is set by the socket for one evaluate. The deadline and
+	// Evaluate share it under the engine lock. Nil everywhere else.
+	eval *evalGate
+}
+
+// evalGate is one socket evaluate's stored result. A late result must
+// not record a second decision. Touch it only while holding Engine.mu.
+type evalGate struct {
+	stored bool
+	result Decision
 }
 
 // Decision is what the hook is allowed to see, plus the audit fields.
@@ -259,6 +269,12 @@ type Engine struct {
 	// the allow is returned. Tests stall here so a deadline can land after
 	// the token is gone. Production leaves it nil.
 	afterEval func()
+	// hookBudget, when positive, replaces HookDecisionBudget. Tests set
+	// a short budget. Production leaves it 0.
+	hookBudget time.Duration
+	// evalTimeout, when positive, replaces evaluateTimeout for this
+	// engine's socket. Tests set a short deadline. Production leaves it 0.
+	evalTimeout time.Duration
 
 	byID   map[string]*pendingItem
 	byKey  map[string]string
@@ -529,6 +545,71 @@ func (e *Engine) SetAfterEval(fn func()) {
 	e.mu.Lock()
 	e.afterEval = fn
 	e.mu.Unlock()
+}
+
+// SetHookBudget replaces HookDecisionBudget for this engine. Zero uses
+// the production budget. Tests pass a short duration.
+func (e *Engine) SetHookBudget(d time.Duration) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.hookBudget = d
+	e.mu.Unlock()
+}
+
+// SetEvalTimeout replaces evaluateTimeout for this engine's socket.
+// Zero uses the production deadline. Tests pass a short duration.
+func (e *Engine) SetEvalTimeout(d time.Duration) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.evalTimeout = d
+	e.mu.Unlock()
+}
+
+// stageBudget is the hook decision budget. The caller must not hold e.mu.
+func (e *Engine) stageBudget() time.Duration {
+	if e == nil {
+		return HookDecisionBudget
+	}
+	e.mu.Lock()
+	d := e.hookBudget
+	e.mu.Unlock()
+	if d <= 0 {
+		return HookDecisionBudget
+	}
+	return d
+}
+
+// evaluateBudget is the socket deadline. The caller must not hold e.mu.
+func (e *Engine) evaluateBudget() time.Duration {
+	if e == nil {
+		return evaluateTimeout
+	}
+	e.mu.Lock()
+	d := e.evalTimeout
+	e.mu.Unlock()
+	if d <= 0 {
+		return evaluateTimeout
+	}
+	return d
+}
+
+func storedDecision(req Request) (Decision, bool) {
+	if req.eval == nil || !req.eval.stored {
+		return Decision{}, false
+	}
+	return req.eval.result, true
+}
+
+func rememberDecision(req Request, d Decision) Decision {
+	if req.eval != nil && !req.eval.stored {
+		req.eval.stored = true
+		req.eval.result = d
+	}
+	return d
 }
 
 // Note appends an audit row that is not a tool verdict. The decision is
@@ -1549,8 +1630,10 @@ func (e *Engine) Evaluate(ctx context.Context, req Request) Decision {
 			e.afterEval()
 		}
 		if ctx.Err() != nil {
+			// The deadline landed after the token was taken. Put it
+			// back and ask. A result already stored is left alone.
 			e.tokens = append(e.tokens, tok)
-			return e.finish(req, in, VerdictDeny, "denied", "", "fail-closed", "")
+			return e.recordDeadlineAsk(req, in)
 		}
 		return e.finish(req, in, VerdictAllow, "approved", "", "human", "")
 	}
@@ -1645,13 +1728,55 @@ func (e *Engine) Evaluate(ctx context.Context, req Request) Decision {
 }
 
 // cancelled is the last check before a one-time approval, a rule use,
-// a task grant, or a new pending item. A deadline that already replied
-// deny must not change that state.
+// a task grant, or a new pending item. A result already stored for this
+// call is that result. A socket deadline that has not stored one yet
+// records an ask. A native cancel still denies.
 func (e *Engine) cancelled(ctx context.Context, req Request, in inspected) (Decision, bool) {
+	if d, ok := storedDecision(req); ok {
+		return d, true
+	}
 	if ctx.Err() == nil {
 		return Decision{}, false
 	}
-	return e.finish(req, in, VerdictDeny, "denied", "", "fail-closed", ""), true
+	return e.recordDeadlineAsk(req, in), true
+}
+
+// recordDeadlineAsk stores one pending approval when a socket deadline
+// wins before this call stored a result. The caller holds e.mu. A native
+// cancel, where req.eval is nil, still denies.
+func (e *Engine) recordDeadlineAsk(req Request, in inspected) Decision {
+	if d, ok := storedDecision(req); ok {
+		return d
+	}
+	if req.eval == nil {
+		return e.finish(req, in, VerdictDeny, "denied", "", "fail-closed", "")
+	}
+	return e.ask(req, in)
+}
+
+// deadlineAsk records one pending approval when the socket deadline wins
+// and Evaluate has not stored a result. A stored result, including an
+// allow, is returned unchanged. The stall hook is not run. A late
+// Evaluate sees the stored ask and does not record another one.
+func (e *Engine) deadlineAsk(req Request) Decision {
+	if e == nil {
+		return Decision{Verdict: VerdictDeny, Reason: "denied", Actor: "fail-closed"}
+	}
+	e.mu.Lock()
+	if d, ok := storedDecision(req); ok {
+		e.mu.Unlock()
+		return d
+	}
+	e.mu.Unlock()
+	snap := e.capture(req)
+	snap.hook = nil
+	// A cancelled context skips the classifier. The command is still parsed.
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	in := inspectSnap(done, req, snap)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.recordDeadlineAsk(req, in)
 }
 
 func (e *Engine) applyRule(req Request, in inspected, rule *Rule) Decision {
@@ -1669,6 +1794,9 @@ func (e *Engine) applyRule(req Request, in inspected, rule *Rule) Decision {
 }
 
 func (e *Engine) ask(req Request, in inspected) Decision {
+	if d, ok := storedDecision(req); ok {
+		return d
+	}
 	// A resumed call must not open another card. The bind, when one was
 	// recorded for this pending id, allows exactly that execution.
 	if req.ResumeID != "" {
@@ -1732,6 +1860,9 @@ func (e *Engine) ask(req Request, in inspected) Decision {
 // finishAsk records an ask. The hook still receives a deny, because it
 // cannot wait. The audit row is "ask", not "deny": nothing was refused.
 func (e *Engine) finishAsk(req Request, in inspected, pendingID string) Decision {
+	if d, ok := storedDecision(req); ok {
+		return d
+	}
 	reason := pendingReason(pendingID)
 	actor := "policy"
 	if in.DecisionActor != "" {
@@ -1740,11 +1871,11 @@ func (e *Engine) finishAsk(req Request, in inspected, pendingID string) Decision
 	e.noteRequest(req, in)
 	e.noteOutcome(req, in, VerdictDeny, reason, pendingID, "")
 	e.auditDecision(req, in, "ask", reason, pendingID, actor, "", "")
-	return Decision{
+	return rememberDecision(req, Decision{
 		Verdict: VerdictDeny, Reason: reason, PendingID: pendingID,
 		Level: in.Level, Actor: actor, RuleID: "", InputHash: in.Hash,
 		Eligible: in.Eligible, Compound: in.Compound,
-	}
+	})
 }
 
 func pendingReason(id string) string {
@@ -2542,22 +2673,28 @@ func toolPaths(raw json.RawMessage) []string {
 // allowByAutoReadonly records one read-only auto-allow. The audit row
 // is written first. A missing or failed audit write denies.
 func (e *Engine) allowByAutoReadonly(req Request, in inspected) Decision {
+	if d, ok := storedDecision(req); ok {
+		return d
+	}
 	if err := e.auditDecision(req, in, VerdictAllow, "allowed", "", autoReadonlyActor, "", ""); err != nil {
 		return e.finish(req, in, VerdictDeny, "denied", "", "fail-closed", "")
 	}
 	e.noteRequest(req, in)
 	e.noteOutcome(req, in, VerdictAllow, "allowed", "", "")
-	return Decision{
+	return rememberDecision(req, Decision{
 		Verdict: VerdictAllow, Reason: "allowed",
 		Level: in.Level, Actor: autoReadonlyActor, InputHash: in.Hash,
 		Eligible: in.Eligible, Compound: in.Compound,
-	}
+	})
 }
 
 // allowByCeiling records one auto-approval. The audit row carries the
 // source, the final level, and the ceiling. A missing or failed audit
 // write denies. The human ask path does not use this function.
 func (e *Engine) allowByCeiling(req Request, in inspected, ceiling Level) Decision {
+	if d, ok := storedDecision(req); ok {
+		return d
+	}
 	in.AuditSource = AllowThroughSource
 	in.AuditCeiling = ceiling
 	if err := e.auditDecision(req, in, VerdictAllow, "allowed", "", AllowThroughSource, "", ""); err != nil {
@@ -2567,25 +2704,28 @@ func (e *Engine) allowByCeiling(req Request, in inspected, ceiling Level) Decisi
 	}
 	e.noteRequest(req, in)
 	e.noteOutcome(req, in, VerdictAllow, "allowed", "", "")
-	return Decision{
+	return rememberDecision(req, Decision{
 		Verdict: VerdictAllow, Reason: "allowed",
 		Level: in.Level, Actor: AllowThroughSource, InputHash: in.Hash,
 		Eligible: in.Eligible, Compound: in.Compound,
-	}
+	})
 }
 
 func (e *Engine) finish(req Request, in inspected, verdict, reason, pendingID, actor, ruleID string) Decision {
+	if d, ok := storedDecision(req); ok {
+		return d
+	}
 	if reason == "" {
 		reason = "denied"
 	}
 	e.noteRequest(req, in)
 	e.noteOutcome(req, in, verdict, reason, pendingID, ruleID)
 	e.auditDecision(req, in, verdict, reason, pendingID, actor, ruleID, "")
-	return Decision{
+	return rememberDecision(req, Decision{
 		Verdict: verdict, Reason: reason, PendingID: pendingID,
 		Level: in.Level, Actor: actor, RuleID: ruleID, InputHash: in.Hash,
 		Eligible: in.Eligible, Compound: in.Compound,
-	}
+	})
 }
 
 func (e *Engine) auditHuman(item *pendingItem, decision, scope string) {

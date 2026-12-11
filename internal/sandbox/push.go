@@ -26,6 +26,21 @@ type PushResult struct {
 	Events []Event
 }
 
+type pushClientKey struct{}
+
+// PushClientOpen reports whether the push client for this handler is still
+// connected. A context that did not come from a push client is open.
+func PushClientOpen(ctx context.Context) bool {
+	if ctx == nil {
+		return true
+	}
+	fn, _ := ctx.Value(pushClientKey{}).(func() bool)
+	if fn == nil {
+		return true
+	}
+	return fn()
+}
+
 // pushSrv accepts push requests while a shell is running.
 type pushSrv struct {
 	ln    net.Listener
@@ -135,7 +150,14 @@ func (s *pushSrv) handle(conn net.Conn) {
 	if s.fn == nil {
 		res.Events = []Event{{Kind: "grant_denied", Grant: "git", Detail: "push not sent"}}
 	} else {
-		res = s.fn(s.ctx, cwd, args)
+		callCtx := s.ctx
+		if callCtx == nil {
+			callCtx = context.Background()
+		}
+		callCtx = context.WithValue(callCtx, pushClientKey{}, func() bool {
+			return pushConnOpen(conn)
+		})
+		res = s.fn(callCtx, cwd, args)
 		if res.Code != 0 && res.Stderr == "" {
 			res.Stderr = "git push denied: not sent\n"
 		}

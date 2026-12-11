@@ -266,8 +266,33 @@ func TestDecisionModelManagedTimeoutCeiling(t *testing.T) {
 	if dm.Timeout != DecisionManagedMaxTimeout || DecisionManagedMaxTimeout != 60*time.Second {
 		t.Fatalf("over max not clamped: %s", dm.Timeout)
 	}
-	if DecisionMaxTimeout != 2*time.Second {
-		t.Fatalf("local max changed: %s", DecisionMaxTimeout)
+	if DecisionMaxTimeout != 15*time.Second || DecisionDefaultTimeout != 12*time.Second {
+		t.Fatalf("tiers local %s default %s", DecisionMaxTimeout, DecisionDefaultTimeout)
+	}
+	dm, err = NewDecisionModel("http://127.0.0.1:9/api/chat", "m", 0)
+	if err != nil || dm.Timeout != DecisionDefaultTimeout {
+		t.Fatalf("zero err=%v timeout=%s", err, dm.Timeout)
+	}
+	dm, err = NewDecisionModel("http://127.0.0.1:9/api/chat", "m", -time.Second)
+	if err != nil || dm.Timeout != DecisionDefaultTimeout {
+		t.Fatalf("negative err=%v timeout=%s", err, dm.Timeout)
+	}
+}
+
+func TestDecisionCallTimeout(t *testing.T) {
+	if decisionCallTimeout(0) != DecisionDefaultTimeout || decisionCallTimeout(-time.Second) != DecisionDefaultTimeout {
+		t.Fatal("unset must be the default")
+	}
+	if decisionCallTimeout(14*time.Second) != 14*time.Second {
+		t.Fatal("under the managed ceiling must be kept")
+	}
+	// The local 15s cap is applied in policy, not here, so a managed
+	// 30s still reaches the broker.
+	if decisionCallTimeout(16*time.Second) != 16*time.Second || decisionCallTimeout(30*time.Second) != 30*time.Second {
+		t.Fatal("decisionCallTimeout clamped a managed-range timeout")
+	}
+	if decisionCallTimeout(2*time.Minute) != DecisionManagedMaxTimeout {
+		t.Fatal("above the managed ceiling must clamp")
 	}
 }
 

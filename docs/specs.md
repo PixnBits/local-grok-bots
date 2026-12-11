@@ -150,6 +150,9 @@ SSE events on the stream:
 - `error` — `{run_id, error}`
 - `timeout` — `{run_id, error, limit}` terminal, same as `done` and `error` for stream history. `error` is the sentence stored on the run.
 - `stream_reset` — `{run_id, reason}` not terminal. The page drops the live partial for that run. `reason` is `first_output_timeout`, `stall_timeout`, `interim_superseded`, `interim_cancelled`, or `interim_error`.
+- `permission_request` — a CLI permission or question card. The payload includes `pending_since` and `created_at`. It has no countdown deadline. The card stays pending until it is answered or the run is cancelled. `prompt_timeout` does not deny it.
+- `permission_decision` — the answer, or a cancel. A question that reached `prompt_timeout` is decision `no_answer` (the tool is not denied).
+- `permission_reminder` — `{id, run_id, bot_id, pending_since}` once, while that card is still pending after `prompt_timeout`.
 
 `POST .../messages` never blocks on the model. It persists the user message and returns. If a run starts, `run_id` is set. If the bot is already running, `run_id` may be null or may be the existing run; the message is still persisted and will be seen.
 

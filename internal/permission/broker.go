@@ -29,7 +29,7 @@ var (
 	ErrMismatch     = errors.New("permission request does not belong to this run")
 	ErrSessionGrant = errors.New("session grants are not permitted by policy")
 	ErrDecision     = errors.New("decision must be allow_once, deny, or allow_session")
-	// ErrDecided means the request was already answered or timed out.
+	// ErrDecided means the request was already answered or the run ended.
 	ErrDecided = errors.New("permission request already decided")
 )
 
@@ -69,9 +69,9 @@ type Request struct {
 	// bypass mode, managed allow, durable user allow, and a session grant
 	// do not skip it. ui_prompts off still denies.
 	ForceAsk bool
-	// Persist keeps the card until it is approved, denied, or the context
-	// is cancelled. The prompt timeout is not armed. Foreground cards
-	// leave this false.
+	// Persist marks a background job card. The page keeps it when the chat
+	// stream stops. It does not change the wait: every card stays pending
+	// until it is answered or the run context is cancelled.
 	Persist bool
 	// JobID is set for a card that belongs to a background job. The UI
 	// shows it. Empty for a foreground card.
@@ -102,7 +102,8 @@ type Outcome struct {
 	UpdatedInput map[string]any
 }
 
-// PublishFunc emits a permission_request or permission_decision event.
+// PublishFunc emits permission_request, permission_decision, or
+// permission_reminder. A reminder is one notice that a card is still pending.
 type PublishFunc func(runID, event string, payload any)
 
 // Options wires the broker to the daemon.
@@ -152,6 +153,7 @@ type wait struct {
 	notes     map[string]map[string]any
 	ch        chan string
 	once      sync.Once
+	reminded  bool
 	// public is the permission_request payload, kept so a page that opens
 	// after the request was published can list and answer it.
 	public map[string]any
@@ -300,7 +302,7 @@ func (b *Broker) Evaluate(ctx context.Context, pol policy.Permission, req Reques
 }
 
 // Pending returns copies of the open permission_request payloads for a bot,
-// oldest deadline first. An empty botID lists every bot.
+// oldest pending_since first. An empty botID lists every bot.
 func (b *Broker) Pending(botID string) []map[string]any {
 	if b == nil {
 		return nil
@@ -319,8 +321,8 @@ func (b *Broker) Pending(botID string) []map[string]any {
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		di, _ := out[i]["deadline"].(string)
-		dj, _ := out[j]["deadline"].(string)
+		di, _ := out[i]["pending_since"].(string)
+		dj, _ := out[j]["pending_since"].(string)
 		if di != dj {
 			return di < dj
 		}
@@ -492,8 +494,9 @@ func (b *Broker) canUseTool(ctx context.Context, pol policy.Permission, req Requ
 	}
 	// Only ui_prompts = false denies at once. Whether a page is attached
 	// right now does not matter: the request stays pending until it is
-	// answered, the run ends, or the timeout denies it (fail closed). A page
-	// opened later lists it with Pending and answers it.
+	// answered or the run context is cancelled. prompt_timeout does not
+	// deny a permission card. It reminds once, and it resolves a question
+	// as no answer. A page opened later lists the card with Pending.
 	if !pol.UIPrompts {
 		return b.complete(req, Deny, "no_ui", rule)
 	}
@@ -510,6 +513,7 @@ func (b *Broker) canUseTool(ctx context.Context, pol policy.Permission, req Requ
 		questions: qs,
 		ch:        make(chan string, 1),
 	}
+	since := b.now().UTC().Format(time.RFC3339Nano)
 	fields := map[string]any{
 		"id":              req.ID,
 		"run_id":          req.RunID,
@@ -517,15 +521,14 @@ func (b *Broker) canUseTool(ctx context.Context, pol policy.Permission, req Requ
 		"tool":            req.Tool,
 		"arguments":       cardArguments(req.Tool, req.Args),
 		"session_allowed": sessionOK,
+		"created_at":      since,
+		"pending_since":   since,
 	}
 	if req.JobID != "" {
 		fields["job_id"] = req.JobID
 	}
 	if req.Persist {
 		fields["persistent"] = true
-	} else {
-		deadline := b.now().Add(timeout)
-		fields["deadline"] = deadline.UTC().Format(time.RFC3339Nano)
 	}
 	if question {
 		fields["kind"] = "question"
@@ -540,23 +543,20 @@ func (b *Broker) canUseTool(ctx context.Context, pol policy.Permission, req Requ
 
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go func() {
-		if req.Persist {
-			<-waitCtx.Done()
-			if ctx.Err() != nil {
-				b.finishWait(w, "cancel")
-			}
+	// The timer never denies a permission card. A question still ends as
+	// no answer. Any other card publishes one reminder and keeps waiting.
+	timer := time.AfterFunc(timeout, func() {
+		if question {
+			b.finishWait(w, "timeout")
 			return
 		}
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		select {
-		case <-waitCtx.Done():
-			if ctx.Err() != nil {
-				b.finishWait(w, "cancel")
-			}
-		case <-timer.C:
-			b.finishWait(w, "timeout")
+		b.remindOnce(w)
+	})
+	defer timer.Stop()
+	go func() {
+		<-waitCtx.Done()
+		if ctx.Err() != nil {
+			b.finishWait(w, "cancel")
 		}
 	}()
 	raw := <-w.ch
@@ -565,7 +565,11 @@ func (b *Broker) canUseTool(ctx context.Context, pol policy.Permission, req Requ
 	case "cancel":
 		decision, source = Deny, "cancel"
 	case "timeout":
-		decision, source = Deny, "timeout"
+		if question {
+			decision, source = NoAnswer, "timeout"
+		} else {
+			decision, source = Deny, "cancel"
+		}
 	}
 	if question && decision == Answer {
 		req.Answered = len(w.answers)
@@ -575,7 +579,31 @@ func (b *Broker) canUseTool(ctx context.Context, pol policy.Permission, req Requ
 	if decision == Answer {
 		out.UpdatedInput = withAnswers(req.Args, w.answers, w.notes)
 	}
+	if question && decision == NoAnswer {
+		out.UpdatedInput = withAnswers(req.Args, map[string]string{}, nil)
+	}
 	return out
+}
+
+// remindOnce publishes permission_reminder the first time a card is still
+// pending after prompt_timeout. A later timer, or a timer that loses the
+// race with an answer, does not publish again.
+func (b *Broker) remindOnce(w *wait) {
+	b.mu.Lock()
+	if w.reminded || b.pending[w.id] != w {
+		b.mu.Unlock()
+		return
+	}
+	w.reminded = true
+	since, _ := w.public["pending_since"].(string)
+	runID, botID, id := w.runID, w.botID, w.id
+	b.mu.Unlock()
+	b.publish(runID, "permission_reminder", map[string]any{
+		"id":            id,
+		"run_id":        runID,
+		"bot_id":        botID,
+		"pending_since": since,
+	})
 }
 
 func (b *Broker) finishWait(w *wait, kind string) {
@@ -618,10 +646,18 @@ func (b *Broker) denyFloor(req Request, rule string) Outcome {
 
 func (b *Broker) complete(req Request, decision, source, rule string) Outcome {
 	behavior := Deny
-	if decision == Allow || decision == AllowOnce || decision == AllowSession || decision == Answer {
+	message := ""
+	switch decision {
+	case Allow, AllowOnce, AllowSession, Answer:
 		behavior = "allow"
-	} else {
+	case NoAnswer:
+		behavior = "allow"
+		message = "The user did not answer the question (no answer)."
+	default:
 		decision = Deny
+	}
+	if message == "" {
+		message = questionDenyMessage(req.Tool, behavior, source, rule)
 	}
 	b.emit(req, decision, source, rule)
 	return Outcome{
@@ -630,7 +666,7 @@ func (b *Broker) complete(req Request, decision, source, rule string) Outcome {
 		Decision: decision,
 		Source:   source,
 		Rule:     rule,
-		Message:  questionDenyMessage(req.Tool, behavior, source, rule),
+		Message:  message,
 	}
 }
 

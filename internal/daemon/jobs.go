@@ -312,8 +312,9 @@ func openJobLog(root, id string) (*os.File, error) {
 }
 
 // shellJobCtx is stored on the shell context. adopted is set once the
-// command is a background job, so a later broker ask does not use the
-// foreground prompt timeout.
+// command is a background job. A permission card for that job sets Persist
+// so the page keeps it. The card waits until it is answered or this context
+// ends. prompt_timeout does not cancel it.
 type shellJobCtx struct {
 	id      string
 	adopted atomic.Bool

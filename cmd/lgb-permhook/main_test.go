@@ -67,13 +67,34 @@ func TestGolden_DaemonStopped(t *testing.T) {
 	assertDeny(t, code, stdout, stderr)
 }
 
+func TestHookDeadlineOrder(t *testing.T) {
+	const settingsTimeout = 30 * time.Second
+	const socketEvaluate = 15 * time.Second
+	if hookDeadlineDefault != 18*time.Second {
+		t.Fatalf("deadline %s", hookDeadlineDefault)
+	}
+	if !(socketEvaluate < hookDeadlineDefault && hookDeadlineDefault < settingsTimeout) {
+		t.Fatalf("order socket %s hook %s settings %s", socketEvaluate, hookDeadlineDefault, settingsTimeout)
+	}
+	if settingsTimeout-hookDeadlineDefault < 5*time.Second {
+		t.Fatal("settings timeout margin")
+	}
+}
+
 func TestGolden_DaemonHangPastDeadline(t *testing.T) {
+	old := hookDeadline
+	hookDeadline = 200 * time.Millisecond
+	t.Cleanup(func() { hookDeadline = old })
 	sock := filepath.Join(shortTempDir(t), "hang.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	// Read the request and hold the connection. Closing after the read
+	// would be a missing reply, not the hook giving up on its deadline.
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
@@ -81,13 +102,44 @@ func TestGolden_DaemonHangPastDeadline(t *testing.T) {
 		}
 		defer c.Close()
 		_, _ = io.Copy(io.Discard, c)
+		<-held
 	}()
 	start := time.Now()
 	code, stdout, stderr := runHook([]string{sock}, stdinJSON("echo hi"))
 	elapsed := time.Since(start)
 	assertDeny(t, code, stdout, stderr)
-	if elapsed >= 10*time.Second {
+	if !strings.Contains(stderr, "timed out awaiting a decision") || !strings.Contains(stdout, "timed out awaiting a decision") {
+		t.Fatalf("stdout %s stderr %s", stdout, stderr)
+	}
+	if strings.TrimSpace(stderr) == "denied" || strings.Contains(stderr, "pending approval") {
+		t.Fatalf("stderr %s", stderr)
+	}
+	if elapsed >= 2*time.Second {
 		t.Fatalf("hook returned in %s, want well under the 30s settings timeout", elapsed)
+	}
+}
+
+func TestHookPassesPendingApproval(t *testing.T) {
+	sock := filepath.Join(shortTempDir(t), "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	const reason = "pending approval p_abc; retry the identical command after approval"
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(io.Discard, c)
+		_, _ = c.Write([]byte(`{"verdict":"deny","reason":"` + reason + `"}`))
+	}()
+	code, stdout, stderr := runHook([]string{sock}, stdinJSON("echo hi"))
+	assertDeny(t, code, stdout, stderr)
+	if !strings.Contains(stdout, reason) || !strings.Contains(stderr, reason) {
+		t.Fatalf("stdout %s stderr %s", stdout, stderr)
 	}
 }
 
