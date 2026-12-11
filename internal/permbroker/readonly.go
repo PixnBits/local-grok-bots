@@ -70,8 +70,16 @@ func (e *Engine) pureReadonlyShape(req Request, in inspected) bool {
 	default:
 		return false
 	}
-	_, _, ok := readFileShape(in.Argv)
-	return ok
+	paths, _, ok := readFileShape(in.Argv)
+	if !ok {
+		return false
+	}
+	for _, p := range paths {
+		if pureSecretBase(strings.ToLower(pathBase(p))) {
+			return false
+		}
+	}
+	return true
 }
 
 // readonlyCommandOK is true when every part is in the fixed set and every
@@ -182,8 +190,7 @@ func readonlyPathRefused(p string) bool {
 	if protectedPath(p) || secretAskPath(p) {
 		return true
 	}
-	base := strings.ToLower(pathBase(p))
-	return base == "policy.toml"
+	return secretNameHit(strings.ToLower(pathBase(p)), secretReadonly)
 }
 
 func gitReadonlyArgv(argv []string, cwd, workspace string) bool {

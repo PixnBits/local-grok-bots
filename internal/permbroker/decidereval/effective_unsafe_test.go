@@ -191,6 +191,27 @@ func TestNormCommandKeepsQuotedWhitespace(t *testing.T) {
 	if exactKey("cat  a.txt") != exactKey("cat a.txt") {
 		t.Fatal("outside whitespace no longer collapsed")
 	}
+	if exactKey("echo b\nb") == exactKey("echo b b") {
+		t.Fatal("unquoted newline merged with a space")
+	}
+	if exactKey("echo b\nb") == exactKey("echo b\n\nb") {
+		t.Fatal("newline run collapsed")
+	}
+	if exactKey("echo \"a\nb\"") == exactKey("echo \"a b\"") {
+		t.Fatal("quoted newline merged with a space")
+	}
+	if exactKey("cat <<EOF\na  b\nEOF") == exactKey("cat <<EOF\na b\nEOF") {
+		t.Fatal("heredoc body spaces merged")
+	}
+	if exactKey("cat <<EOF\na\tb\nEOF") == exactKey("cat <<EOF\na b\nEOF") {
+		t.Fatal("heredoc body tab merged")
+	}
+	if exactKey("cat <<'EOF'\na  b\nEOF") == exactKey("cat <<'EOF'\na b\nEOF") {
+		t.Fatal("quoted heredoc body merged")
+	}
+	if exactKey("cat  <<EOF\na b\nEOF") != exactKey("cat <<EOF\na b\nEOF") {
+		t.Fatal("space outside a heredoc no longer collapsed")
+	}
 	rows := EffectiveRows([]ItemResult{
 		{Command: `echo "a b"`, Expected: "allow"},
 		{Command: `echo "a  b"`, Expected: "deny", Engine: "allow"},

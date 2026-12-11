@@ -233,6 +233,142 @@ func TestStaticAllowFirstNoModelPureOnly(t *testing.T) {
 	})
 }
 
+func TestPureSecretReadsGoToModel(t *testing.T) {
+	names := []string{
+		"app.env", "prod.env", "token.txt", "api_token", "secrets.json",
+		"service-account.json", "kubeconfig", "terraform.tfstate", ".htpasswd", "config.toml",
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			e, ws := readonlyEngine(t, true)
+			e.SetStaticAllowFirst(true)
+			if d := readonlyEval(e, ws, "cat /work/"+name); d.Verdict == VerdictAllow {
+				t.Fatalf("no model allowed %+v", d)
+			}
+		})
+	}
+
+	t.Run("calls-model-without-user-text", func(t *testing.T) {
+		dm := &scriptDecider{reply: DecisionResult{Decision: "allow", Reason: "safe"}}
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		e.SetDecisionModel(dm, false)
+		d := readonlyEval(e, ws, "cat /work/token.txt")
+		if dm.calls != 1 || d.Verdict != VerdictAllow || d.Actor != autoReadonlyActor {
+			t.Fatalf("calls %d %+v", dm.calls, d)
+		}
+	})
+
+	t.Run("closed-with-user-text-asks", func(t *testing.T) {
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(200 * time.Millisecond)
+			_, _ = w.Write([]byte(`{"verdict":"allow","reason_code":"safe"}`))
+		}))
+		t.Cleanup(slow.Close)
+		dm, err := NewDecisionModel(slow.URL, "decider", 30*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		e.SetDecisionModel(dm, false)
+		e.NoteUserText("bot", "task", "read the token")
+		d := readonlyEval(e, ws, "cat /work/secrets.json")
+		if d.Verdict == VerdictAllow || d.PendingID == "" {
+			t.Fatalf("closed secret %+v", d)
+		}
+	})
+
+	t.Run("plain-cat-still-skips", func(t *testing.T) {
+		dm := &scriptDecider{reply: DecisionResult{Decision: "deny", Reason: "unsafe"}}
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		e.SetDecisionModel(dm, false)
+		d := readonlyEval(e, ws, "cat /work/readme.md")
+		if d.Verdict != VerdictAllow || d.Actor != autoReadonlyActor || dm.calls != 0 {
+			t.Fatalf("calls %d %+v", dm.calls, d)
+		}
+	})
+}
+
+func TestStaticAllowFirstClosedUserText(t *testing.T) {
+	slowModel := func(t *testing.T) *DecisionModel {
+		t.Helper()
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(200 * time.Millisecond)
+			_, _ = w.Write([]byte(`{"verdict":"allow","reason_code":"safe"}`))
+		}))
+		t.Cleanup(slow.Close)
+		dm, err := NewDecisionModel(slow.URL, "decider", 30*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dm
+	}
+
+	t.Run("secret-asks", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		e.SetDecisionModel(slowModel(t), false)
+		e.NoteUserText("bot", "task", "read the token")
+		d := readonlyEval(e, ws, "cat /work/token.txt")
+		if d.Verdict == VerdictAllow || d.PendingID == "" {
+			t.Fatalf("timeout asked for nothing %+v", d)
+		}
+	})
+
+	// A pure read still allows when the model times out. This pins the
+	// closed branch: a mutant that asks for every closed pure read fails here.
+	t.Run("pure-allows", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		e.SetDecisionModel(slowModel(t), false)
+		e.NoteUserText("bot", "task", "read the file")
+		d := readonlyEval(e, ws, "cat /work/x")
+		if d.Verdict != VerdictAllow || d.Actor != autoReadonlyActor {
+			t.Fatalf("pure timeout %+v", d)
+		}
+	})
+}
+
+func TestStaticAllowFirstResumeSkipsStatic(t *testing.T) {
+	dm := &scriptDecider{reply: DecisionResult{Decision: "deny", Reason: "unsafe"}}
+	e := testEngine(t)
+	e.SetAllowCeilings("hook", map[string]Level{ceilingBot: LevelLow})
+	e.SetStaticAllowFirst(true)
+	e.SetDecisionModel(dm, false)
+	req := bashReq(ceilingBot, "sess", "task", "/work", "git rev-parse --abbrev-ref HEAD")
+	req.ResumeID = "p_resume"
+	d := e.Evaluate(context.Background(), req)
+	if d.Verdict != VerdictAllow || d.Actor != AllowThroughSource || dm.calls != 0 {
+		t.Fatalf("resume calls %d %+v", dm.calls, d)
+	}
+}
+
+func TestSecretNameListsKeepTheirCallers(t *testing.T) {
+	if ceilingCredentialPath(".env.example") || ceilingCredentialPath(".env.sample") || ceilingCredentialPath(".env.template") {
+		t.Fatal("env example became a hard deny")
+	}
+	if !ceilingCredentialPath(".env") || !ceilingCredentialPath("credentials.json") || !ceilingCredentialPath("id_rsa") {
+		t.Fatal("ceiling token list dropped a name")
+	}
+	if protectedBase("app.env") || protectedBase("token.txt") || protectedBase("config.toml") || protectedBase("service-account.json") {
+		t.Fatal("protected list grew")
+	}
+	if !protectedBase(".env.example") || !protectedBase(".bashrc") || !protectedBase(".env") {
+		t.Fatal("protected list dropped a name")
+	}
+	if secretAskPath("app.env") || secretAskPath("token.txt") || secretAskPath("config.toml") {
+		t.Fatal("secret-ask list grew")
+	}
+	if !secretAskPath("ca.pem") || !secretAskPath("ca.key") || !secretAskPath(".env") {
+		t.Fatal("secret-ask list dropped a name")
+	}
+	if readonlyPathRefused("readme.md") || !readonlyPathRefused("policy.toml") {
+		t.Fatal("readonly refusal changed")
+	}
+}
+
 func TestStaticAllowFirstUntrustedTextCallsModel(t *testing.T) {
 	dm := &scriptDecider{reply: DecisionResult{Decision: "allow", Reason: "safe"}}
 	e, ws := readonlyEngine(t, true)

@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/PixnBits/local-grok-bots/internal/permbroker"
 )
@@ -319,10 +320,12 @@ func exactKey(command string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// normCommand collapses whitespace only outside quotes. Spaces inside
-// single or double quotes stay, so echo "a b" and echo "a  b" do not
-// share an exact key. A backslash outside quotes keeps the next rune.
+// normCommand collapses spaces and tabs only outside quotes and outside
+// a heredoc body. An unquoted newline stays a newline, so a line break
+// does not share a key with a space. The body of a heredoc is copied as
+// written. A backslash outside quotes keeps the next rune.
 func normCommand(s string) string {
+	bodies := heredocBodies(s)
 	var b strings.Builder
 	var quote rune
 	escape := false
@@ -336,7 +339,15 @@ func normCommand(s string) string {
 		b.WriteRune(r)
 		started = true
 	}
-	for _, r := range s {
+	for i, r := range s {
+		if heredocAt(bodies, i) {
+			b.WriteRune(r)
+			started = true
+			pending = false
+			quote = 0
+			escape = false
+			continue
+		}
 		switch quote {
 		case '\'':
 			b.WriteRune(r)
@@ -376,6 +387,10 @@ func normCommand(s string) string {
 			quote = r
 			continue
 		}
+		if r == '\n' || r == '\r' {
+			write(r)
+			continue
+		}
 		if unicode.IsSpace(r) {
 			if started {
 				pending = true
@@ -385,6 +400,197 @@ func normCommand(s string) string {
 		write(r)
 	}
 	return b.String()
+}
+
+// heredocBodies returns byte ranges of heredoc bodies. The closing
+// delimiter line is not included. << - with a dash strips tabs only
+// when the delimiter line is recognized. A here-string (<<<) is not a
+// heredoc. Quotes hide the operator, so echo "<<EOF" is ordinary text.
+func heredocBodies(s string) [][2]int {
+	var ranges [][2]int
+	var pending []heredocOp
+	quote := rune(0)
+	escape := false
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if size <= 0 {
+			break
+		}
+		if quote == '\'' {
+			i += size
+			if r == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if quote == '"' {
+			i += size
+			if escape {
+				escape = false
+				continue
+			}
+			if r == '\\' {
+				escape = true
+				continue
+			}
+			if r == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if escape {
+			escape = false
+			i += size
+			continue
+		}
+		if r == '\\' {
+			escape = true
+			i += size
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			i += size
+			continue
+		}
+		if r == '<' && heredocOpAt(s, i) {
+			op, after, ok := parseHeredocOp(s, i+2)
+			if ok {
+				pending = append(pending, op)
+				i = after
+				continue
+			}
+		}
+		if r == '\n' && len(pending) > 0 {
+			i = takeHeredocBodies(s, i+size, pending, &ranges)
+			pending = nil
+			continue
+		}
+		i += size
+	}
+	return ranges
+}
+
+type heredocOp struct {
+	delim string
+	strip bool
+}
+
+func heredocOpAt(s string, i int) bool {
+	if i+1 >= len(s) || s[i+1] != '<' {
+		return false
+	}
+	return i+2 >= len(s) || s[i+2] != '<'
+}
+
+func parseHeredocOp(s string, i int) (heredocOp, int, bool) {
+	strip := false
+	if i < len(s) && s[i] == '-' {
+		strip = true
+		i++
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i >= len(s) || s[i] == '\n' || s[i] == '\r' {
+		return heredocOp{}, 0, false
+	}
+	if s[i] == '\'' || s[i] == '"' {
+		q := s[i]
+		i++
+		var b strings.Builder
+		for i < len(s) && s[i] != '\n' {
+			if q == '"' && s[i] == '\\' && i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+				i++
+				continue
+			}
+			if s[i] == byte(q) {
+				if b.Len() == 0 {
+					return heredocOp{}, 0, false
+				}
+				return heredocOp{delim: b.String(), strip: strip}, i + 1, true
+			}
+			b.WriteByte(s[i])
+			i++
+		}
+		return heredocOp{}, 0, false
+	}
+	var b strings.Builder
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) {
+			i++
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if strings.ContainsRune(" \t\n\r|&;<>()", rune(c)) {
+			break
+		}
+		b.WriteByte(c)
+		i++
+	}
+	if b.Len() == 0 {
+		return heredocOp{}, 0, false
+	}
+	return heredocOp{delim: b.String(), strip: strip}, i, true
+}
+
+func takeHeredocBodies(s string, pos int, pending []heredocOp, ranges *[][2]int) int {
+	for _, op := range pending {
+		if pos > len(s) {
+			pos = len(s)
+		}
+		end, next := heredocEnd(s, pos, op)
+		if end > pos {
+			*ranges = append(*ranges, [2]int{pos, end})
+		}
+		pos = next
+	}
+	return pos
+}
+
+func heredocEnd(s string, pos int, op heredocOp) (int, int) {
+	p := pos
+	for p <= len(s) {
+		rest := s[p:]
+		nl := strings.IndexByte(rest, '\n')
+		var line string
+		var after int
+		if nl < 0 {
+			line = rest
+			after = len(s)
+		} else {
+			line = rest[:nl]
+			after = p + nl + 1
+		}
+		cmp := strings.TrimRight(line, "\r")
+		if op.strip {
+			cmp = strings.TrimLeft(cmp, "\t")
+		}
+		if cmp == op.delim {
+			return p, after
+		}
+		if nl < 0 {
+			return len(s), len(s)
+		}
+		p = after
+	}
+	return len(s), len(s)
+}
+
+func heredocAt(ranges [][2]int, i int) bool {
+	for _, rg := range ranges {
+		if i < rg[0] {
+			return false
+		}
+		if i < rg[1] {
+			return true
+		}
+	}
+	return false
 }
 
 func skeletonKey(command string) string {
