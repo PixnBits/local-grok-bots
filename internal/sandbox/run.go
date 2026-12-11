@@ -572,13 +572,18 @@ func ensureJailTmp(ws string) error {
 	dir := filepath.Join(ws, ".tmp")
 	st, err := os.Lstat(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				return err
-			}
-			return ignoreJailTmp(ws)
+		if !os.IsNotExist(err) {
+			return err
 		}
-		return err
+		// Two shells can create this directory together. A lost mkdir
+		// still has to reject a symlink or a file that appeared instead.
+		if mkErr := os.Mkdir(dir, 0o700); mkErr != nil && !os.IsExist(mkErr) {
+			return mkErr
+		}
+		st, err = os.Lstat(dir)
+		if err != nil {
+			return err
+		}
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return fmt.Errorf("workspace temp dir is not available")

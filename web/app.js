@@ -7415,6 +7415,7 @@ function batchCount(okCount, sent) {
 function batchResultCopy(kind, okCount, skipped, bot) {
   const ok = Number(okCount) || 0;
   const skip = Number(skipped) || 0;
+  if (kind === "approve" && ok === 0) return "Could not run these requests.";
   if (skip > 0) return ok + " done, " + skip + " already answered.";
   if (kind === "approve") return "Approved " + ok + " requests.";
   return denyAllToast(ok, bot);
@@ -8651,6 +8652,11 @@ function applyQueueFocus(panel) {
   const heading = $("#approvals-title");
   if (heading) heading.focus();
 }
+function keepQueueCard(item) {
+  if (!item) return false;
+  const st = String(item.run_status || "");
+  return st !== "error" && st !== "cancelled";
+}
 function approvalBatchKey(item) {
   if (!item) return "";
   if (item.batch_id) return String(item.batch_id);
@@ -8722,7 +8728,7 @@ function renderRunBatchCard(items, mode) {
   return card;
 }
 function appendApprovalBatches(host, items, mode) {
-  groupApprovalBatches(items).forEach(function (batch) {
+  groupApprovalBatches((items || []).filter(keepQueueCard)).forEach(function (batch) {
     if (batch.items.length < 2) host.append(renderApprovalCard(batch.items[0], mode));
     else host.append(renderRunBatchCard(batch.items, mode));
   });
@@ -9458,7 +9464,7 @@ async function pollApprovals() {
     } else if (pending.status === 200) {
       approvals.netDown = false;
       approvals.polled = true;
-      hookItems = (pending.data && pending.data.pending) || [];
+      hookItems = ((pending.data && pending.data.pending) || []).filter(keepQueueCard);
     } else if (pending.status === 403 || pending.status === 404) {
       approvals.netDown = false;
       approvals.polled = true;

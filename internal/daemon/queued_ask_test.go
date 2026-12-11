@@ -294,10 +294,10 @@ func assertQueueAsk(t *testing.T, rig *resumeRig) {
 		return err == nil && run.Status == "done" && reflect.DeepEqual(cmds, want)
 	})
 	body := rig.joinedBodies()
-	if !strings.Contains(body, "tool result for earlier call "+ask1.ID) || !strings.Contains(body, "tool result for earlier call "+ask3.ID) {
+	if !strings.Contains(body, "Output of earlier command "+ask1.ID) || !strings.Contains(body, "Output of earlier command "+ask3.ID) {
 		t.Fatal("approved results were not delivered")
 	}
-	if !strings.Contains(body, "tool result for earlier call "+ask2.ID) || !strings.Contains(body, "denied by user") {
+	if !strings.Contains(body, "Output of earlier command "+ask2.ID) || !strings.Contains(body, "denied by user") {
 		t.Fatal("denial was not delivered")
 	}
 	for _, id := range []string{ask1.ID, ask2.ID, ask3.ID} {

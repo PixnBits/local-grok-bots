@@ -120,10 +120,10 @@ type App struct {
 	shellCwdMu sync.Mutex
 	shellCwd   map[string]string
 	shellPlan  map[string]shellCwdPlan
-	// shellOnce is one resumed command that gateShell may run without
-	// asking again. shellExecRel still runs. The slot is keyed by the
-	// pending id carried in ctx. ckMu guards checkpoints, the decision
-	// claim, and the tombstone ledger.
+	// shellOnce is a resumed command that gateShell may run without
+	// asking again. shellExecRel still runs. The map key is the pending
+	// id, so concurrent saved calls each keep their own slot. ckMu
+	// guards checkpoints, the decision claim, and the tombstone ledger.
 	shellOnce map[string]shellOnceSlot
 	ckMu      sync.Mutex
 	waitTool  map[string]string

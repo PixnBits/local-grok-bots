@@ -8,4 +8,4 @@ Approve-all skips a critical item and an item with `git_reason` before it buries
 
 A second ask that collapses to the same pending id must not write another checkpoint. `echo` cannot be an exact allow rule (`never_matches`). A test allow that must exit 0 uses `git status` or `git diff` after `git init` in the bot workspace, and the workspace directory has to exist first.
 
-A queued checkpoint with sequence 0 is restored only while its run is `waiting`. A crash before suspend drops those files. That is the same class as a crash mid-tool.
+A queued checkpoint with sequence 0 is restored while its run is `waiting` or still `running` for the same bot. A restart that leaves the run row `running` keeps the card. It still does not execute until a person decides. A run that already ended is refused.

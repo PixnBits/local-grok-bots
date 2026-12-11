@@ -206,11 +206,22 @@ func (a *App) handleBrokerPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := a.broker.ListPending()
+	live := make([]permbroker.Pending, 0, len(items))
 	for i := range items {
 		items[i].BotName = a.brokerBotName(items[i].BotID)
+		if items[i].RunID != "" && a.st != nil {
+			run, err := a.st.GetRun(items[i].RunID)
+			if err == nil {
+				items[i].RunStatus = run.Status
+				if run.Status == "error" || run.Status == "cancelled" {
+					continue
+				}
+			}
+		}
+		live = append(live, items[i])
 	}
-	items, batches := permbroker.GroupPending(items)
-	writeJSON(w, http.StatusOK, map[string]any{"pending": items, "batches": batches})
+	live, batches := permbroker.GroupPending(live)
+	writeJSON(w, http.StatusOK, map[string]any{"pending": live, "batches": batches})
 }
 
 func (a *App) brokerBotName(id string) string {
@@ -355,6 +366,10 @@ func (a *App) handleBrokerDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.afterBrokerDecision(id, decision, snap)
+	if !a.decisionKept(id) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "approval refused"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -380,7 +395,7 @@ func (a *App) finishBatch(w http.ResponseWriter, ids []string, decision string, 
 		writeBrokerErr(w, err)
 		return
 	}
-	a.settleBatch(rep, decision, snaps)
+	a.settleBatch(&rep, decision, snaps)
 	for _, id := range blocked {
 		rep.Results = append(rep.Results, permbroker.BatchItem{ID: id, Error: permbroker.ErrStale.Error()})
 		rep.Skipped++
@@ -420,11 +435,31 @@ func (a *App) snapshotPending(ids []string) map[string]permbroker.PendingSnapsho
 	return out
 }
 
-func (a *App) settleBatch(rep permbroker.BatchReport, decision string, snaps map[string]permbroker.PendingSnapshot) {
-	for _, item := range rep.Results {
+func (a *App) settleBatch(rep *permbroker.BatchReport, decision string, snaps map[string]permbroker.PendingSnapshot) {
+	if rep == nil {
+		return
+	}
+	for i := range rep.Results {
+		item := &rep.Results[i]
 		snap := snaps[item.ID]
 		if item.OK {
 			a.afterBrokerDecision(item.ID, decision, snap)
+			if a.decisionKept(item.ID) {
+				continue
+			}
+			item.OK = false
+			item.Error = "approval refused"
+			if rep.OKCount > 0 {
+				rep.OKCount--
+			}
+			if decision == "deny" {
+				if rep.Denied > 0 {
+					rep.Denied--
+				}
+			} else if rep.Approved > 0 {
+				rep.Approved--
+			}
+			rep.Skipped++
 			continue
 		}
 		if item.Error == permbroker.ErrStale.Error() {

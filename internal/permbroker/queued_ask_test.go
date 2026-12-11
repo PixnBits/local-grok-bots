@@ -83,6 +83,13 @@ func TestNormalisedDuplicateAsksCollapse(t *testing.T) {
 	if pending := e.ListPending(); len(pending) != 1 {
 		t.Fatalf("pending %d", len(pending))
 	}
+	other := e.Evaluate(ctx, bashReq("bot", "s", "t", "/work/sub", "echo hi"))
+	if other.PendingID == "" || other.PendingID == first.PendingID {
+		t.Fatalf("other cwd collapsed first %+v other %+v", first, other)
+	}
+	if pending := e.ListPending(); len(pending) != 2 {
+		t.Fatalf("two directories pending %d", len(pending))
+	}
 }
 
 func TestGroupPendingByBotAndRun(t *testing.T) {

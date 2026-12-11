@@ -198,6 +198,9 @@ type Pending struct {
 	JobID      string        `json:"job_id,omitempty"`
 	// BatchID groups cards for one bot and run. Empty run ids stay separate.
 	BatchID string `json:"batch_id,omitempty"`
+	// RunStatus is the run row at list time. error and cancelled are omitted
+	// by the pending API. The field is still set for the statuses that remain.
+	RunStatus string `json:"run_status,omitempty"`
 }
 
 // PendingBatch is one bot+run group of pending ids, in list order.

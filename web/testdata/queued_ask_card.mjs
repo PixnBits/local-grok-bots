@@ -32,9 +32,9 @@ function extractFunction(name) {
   throw new Error("unclosed " + name);
 }
 
-const names = ["approvalBatchKey", "groupApprovalBatches", "approveAllCovers", "approveAllIds"];
+const names = ["approvalBatchKey", "groupApprovalBatches", "approveAllCovers", "approveAllIds", "keepQueueCard", "batchResultCopy"];
 const factory = new Function(names.map(extractFunction).join("\n") + `
-  return { approvalBatchKey, groupApprovalBatches, approveAllCovers, approveAllIds };
+  return { approvalBatchKey, groupApprovalBatches, approveAllCovers, approveAllIds, keepQueueCard, batchResultCopy };
 `);
 const api = factory();
 
@@ -66,7 +66,22 @@ assert(split[2].key === "bot/item/c" && split[3].key === "bot/item/d", "empty ru
 assert(api.approvalBatchKey({ id: "z", bot_id: "bot", run_id: "nope", batch_id: "given" }) === "given", "batch_id wins");
 assert(api.approveAllIds(null).length === 0, "nil ids");
 
+assert(api.keepQueueCard({ id: "a", run_status: "waiting" }) === true, "waiting card stays");
+assert(api.keepQueueCard({ id: "a", run_status: "running" }) === true, "running card stays");
+assert(api.keepQueueCard({ id: "a" }) === true, "missing status stays");
+assert(api.keepQueueCard({ id: "a", run_status: "error" }) === false, "error card clears");
+assert(api.keepQueueCard({ id: "a", run_status: "cancelled" }) === false, "cancelled card clears");
+assert(api.keepQueueCard(null) === false, "nil card");
+const refused = api.batchResultCopy("approve", 0, 3, "Ada");
+assert(refused === "Could not run these requests.", "refused copy " + refused);
+assert(refused.indexOf("Approved") < 0, "refused copy says approved");
+assert(api.batchResultCopy("approve", 3, 0, "Ada") === "Approved 3 requests.", "kept approve copy");
+assert(api.batchResultCopy("approve", 2, 1, "Ada") === "2 done, 1 already answered.", "partial copy");
+
 if (!src.includes("function renderRunBatchCard(") || !src.includes("approveAllIds(items)") || !src.includes('postBatch("deny"')) {
   throw new Error("batch card is not wired");
+}
+if (!src.includes(".filter(keepQueueCard)")) {
+  throw new Error("dead run cards are still drawn");
 }
 console.log("queued ask card helpers ok");
