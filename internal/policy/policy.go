@@ -204,6 +204,11 @@ type Policy struct {
 	DecisionModel    string
 	DecisionTimeout  time.Duration
 	DecisionMayAllow bool
+	// DecisionStaticAllowFirst runs a ceiling or read-only allow before
+	// the model. Only managed policy can set it. The default is false,
+	// so an enabled model stays terminal. A user or bot policy file
+	// cannot turn it on.
+	DecisionStaticAllowFirst bool
 	// DecisionExplain asks for an optional reason string. Local or managed
 	// policy may set it. Managed wins when the key is present. The string
 	// is untrusted and is not a verdict.
@@ -1718,6 +1723,15 @@ func (p *Policy) applyDecisionModel(doc *decisionModelDoc, trusted bool) error {
 			p.Warnings = append(p.Warnings, "cli.permission.decision_model.model_may_allow is ignored; only managed policy can let the model allow")
 		}
 	}
+	if doc.StaticAllowFirst != nil {
+		// Managed-only, default false. A user or bot policy file cannot
+		// turn this on and cannot clear a managed value.
+		if trusted {
+			p.DecisionStaticAllowFirst = *doc.StaticAllowFirst
+		} else if *doc.StaticAllowFirst {
+			p.Warnings = append(p.Warnings, "cli.permission.decision_model.static_allow_first is ignored; only managed policy can set it")
+		}
+	}
 	if err := p.takeDecisionOptions(doc, trusted); err != nil {
 		return err
 	}
@@ -2107,16 +2121,17 @@ type classifierDoc struct {
 }
 
 type decisionModelDoc struct {
-	Enabled     *bool    `toml:"enabled" json:"enabled"`
-	Endpoint    *string  `toml:"endpoint" json:"endpoint"`
-	Model       *string  `toml:"model" json:"model"`
-	Timeout     flexText `toml:"timeout" json:"timeout"`
-	MayAllow    *bool    `toml:"model_may_allow" json:"model_may_allow"`
-	NumCtx      *int     `toml:"num_ctx" json:"num_ctx"`
-	Temperature flexText `toml:"temperature" json:"temperature"`
-	NumPredict  *int     `toml:"num_predict" json:"num_predict"`
-	KeepAlive   flexText `toml:"keep_alive" json:"keep_alive"`
-	TimeoutCap  flexText `toml:"timeout_cap" json:"timeout_cap"`
+	Enabled          *bool    `toml:"enabled" json:"enabled"`
+	Endpoint         *string  `toml:"endpoint" json:"endpoint"`
+	Model            *string  `toml:"model" json:"model"`
+	Timeout          flexText `toml:"timeout" json:"timeout"`
+	MayAllow         *bool    `toml:"model_may_allow" json:"model_may_allow"`
+	StaticAllowFirst *bool    `toml:"static_allow_first" json:"static_allow_first"`
+	NumCtx           *int     `toml:"num_ctx" json:"num_ctx"`
+	Temperature      flexText `toml:"temperature" json:"temperature"`
+	NumPredict       *int     `toml:"num_predict" json:"num_predict"`
+	KeepAlive        flexText `toml:"keep_alive" json:"keep_alive"`
+	TimeoutCap       flexText `toml:"timeout_cap" json:"timeout_cap"`
 	// Explain is any so a non-bool is a config error, not a decode error.
 	Explain     any      `toml:"explain" json:"explain"`
 	LoadTimeout flexText `toml:"load_timeout" json:"load_timeout"`

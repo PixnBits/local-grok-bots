@@ -15,6 +15,27 @@ the ceiling, read-only auto-allow, or a later allow rule. A timeout
 that fell through would allow `cat /work/x` whenever
 `auto_allow_readonly` is on.
 
+## static_allow_first
+
+The default stays that terminal model. `static_allow_first` is
+managed-only and defaults to false. A user or bot policy file cannot
+set it, and a local false cannot clear a managed true. When it is on,
+Evaluate runs a ceiling match and read-only auto-allow before the
+model. A match is a candidate. The model is a veto: an ask or a deny
+replaces the static allow. A model allow keeps the static actor
+(`auto_readonly` or the ceiling source). `model_may_allow` is not
+consulted on that path, so a model allow cannot grant a command the
+static checks did not already allow.
+
+A pure `cat`, `ls`, or `head` of workspace files, with no redirect,
+skips the model when there is no user text. Bot description text is
+not user text. User text still calls the model. If the model is
+missing, unreachable, or times out, the pure shape stays allowed.
+Every other candidate asks and does not fall through to a later grant.
+A pipe, a redirect, `grep`, and `git status` are not the pure shape.
+The flag does not add allow shapes. Read-only auto-allow still needs
+its own toggle, or a ceiling match, before a candidate exists.
+
 ## What an allow is
 
 `model_may_allow` is stored only from managed policy. A local `true` is

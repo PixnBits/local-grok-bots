@@ -27,7 +27,9 @@ func autoAllowOK(in inspected) bool {
 }
 
 // ceilingMatch is the per-bot auto-approval. It compares the final
-// effective level. Callers pass the level from after policy raises,
+// effective level. When static_allow_first is on, Evaluate consults
+// this before the model. The model can veto the allow. It cannot
+// create one. Callers pass the level from after policy raises,
 // the classifier, and critical paths. A shipped-table level is not enough.
 // The broker must be hook. A bot with no ceiling still asks.
 // Parse errors, malformed commands, and ambiguous commands do not match.

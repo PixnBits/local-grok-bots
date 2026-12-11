@@ -271,6 +271,11 @@ type Engine struct {
 	// decisionMayAllow is cli.permission.decision_model.model_may_allow.
 	decider          DecisionDecider
 	decisionMayAllow bool
+	// staticAllowFirst is decision_model.static_allow_first.
+	// Only managed policy may set it. The default is false, so an
+	// enabled model stays terminal and does not fall through to a
+	// static allow. A user or bot policy file cannot turn it on.
+	staticAllowFirst bool
 	now              func() time.Time
 	critical         []string
 	// inspectHook runs outside the engine lock. Tests use it to stall one bot.
@@ -1655,6 +1660,14 @@ func (e *Engine) Evaluate(ctx context.Context, req Request) Decision {
 			return d
 		}
 		return e.applyRule(req, in, rule)
+	}
+	// static_allow_first is managed-only and defaults to false. Off, the
+	// model block below stays terminal. On, a ceiling or read-only allow
+	// is decided before the model, and the model can only veto it.
+	if e.staticAllowFirst {
+		if d, handled := e.decideStaticAllowFirst(ctx, req, in, &locked, unlock); handled {
+			return d
+		}
 	}
 	// A splitable compound is decided before the single-command model
 	// call. An all-readonly pipeline allows with no model call. A

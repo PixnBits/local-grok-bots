@@ -80,6 +80,7 @@ func (a *App) installDecisionModel(p policy.Policy) error {
 	if a == nil || a.broker == nil {
 		return nil
 	}
+	a.broker.SetStaticAllowFirst(p.DecisionStaticAllowFirst)
 	if !p.DecisionEnabled {
 		a.broker.SetDecisionModel(nil, false)
 		return nil

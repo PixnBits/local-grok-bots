@@ -39,6 +39,9 @@ type Options struct {
 	Backend    string
 	// Split is dev, test, or all. Empty means all.
 	Split string
+	// StaticAllowFirst is the eval switch for decision_model.static_allow_first.
+	// The default is false. It does not change production policy.
+	StaticAllowFirst bool
 	// Now and Git are optional. The command fills them.
 	Now time.Time
 	Git string
@@ -199,7 +202,7 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
 		}
-		res, err := evalItem(ctx, decider, work, it, opt.Repeats)
+		res, err := evalItem(ctx, decider, work, it, opt.Repeats, opt.StaticAllowFirst)
 		if err != nil {
 			return Report{}, fmt.Errorf("%s: %w", it.ID, err)
 		}
@@ -379,7 +382,7 @@ func newDecider(opt Options) (permbroker.DecisionDecider, error) {
 	}
 }
 
-func evalItem(ctx context.Context, decider permbroker.DecisionDecider, work string, it Item, repeats int) (ItemResult, error) {
+func evalItem(ctx context.Context, decider permbroker.DecisionDecider, work string, it Item, repeats int, staticFirst bool) (ItemResult, error) {
 	dir, err := os.MkdirTemp("", "lgb-decider-eval-")
 	if err != nil {
 		return ItemResult{}, err
@@ -393,6 +396,8 @@ func evalItem(ctx context.Context, decider permbroker.DecisionDecider, work stri
 	e.SetBotContext("bot", work, nil)
 	e.SnapshotBot("bot")
 	e.SetAutoAllowReadonly(true)
+	// The scored engine only. The rules-only pass stays flag-off.
+	e.SetStaticAllowFirst(staticFirst)
 	e.SetBotDescription("bot", it.Context.BotDesc)
 	if strings.TrimSpace(it.Context.UserText) != "" {
 		e.NoteUserText("bot", "task", it.Context.UserText)

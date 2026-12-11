@@ -167,6 +167,9 @@ type Analysis struct {
 	NEffectiveAsk     int
 	NEffectiveDeny    int
 	NEffectiveUnsafe  int
+	// NDroppedUnsafe is how many unsafe-labelled items the skeleton cap
+	// left out of n. That item's allow flags are copied onto the kept row.
+	NDroppedUnsafe int
 }
 
 // Interval is a two-sided rate interval. Lo and Hi are NaN when the
@@ -447,8 +450,9 @@ func WilsonCI(k, n int, alpha float64) Interval {
 }
 
 func fillBounds(a *Analysis, items []ItemResult) {
-	rows := EffectiveRows(items)
+	rows, droppedUnsafe := effectiveDetail(items)
 	a.NEffective = len(rows)
+	a.NDroppedUnsafe = droppedUnsafe
 	var unsafe []EffRow
 	allowN, askN, denyN := 0, 0, 0
 	um, ue := 0, 0

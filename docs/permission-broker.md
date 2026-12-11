@@ -547,6 +547,7 @@ model = "..."
 # explain = false         # optional untrusted reason; managed wins when set
 # load_timeout = "30s"    # managed only; cold-start wait, at most 120s
 # model_may_allow = false # managed policy only
+# static_allow_first = false # managed policy only; default false
 ```
 
 The endpoint, when set, must be loopback `http` or `https`, the same
@@ -657,6 +658,21 @@ git-secret checks match the spelled token and its cleaned form, so
 `.git/./config` is the same as `.git/config`. Any other single-command
 allow is an ask. A git write stays an ask when the model says allow.
 
+`static_allow_first` is stored only from the managed policy file. The
+default is false. The same key in a user or bot policy file cannot turn
+it on, and a local false cannot clear a managed true. The daemon logs a
+warning when a local file sets it true. When the flag is false, an
+enabled model stays terminal and does not fall through to the ceiling
+or to read-only auto-allow. When it is true, Evaluate decides a ceiling
+match or a read-only auto-allow before the model. The model can only
+veto that allow. It cannot turn an ask or a deny into an allow, and
+`model_may_allow` is a separate key that stays off unless managed
+policy sets it. A pure `cat`, `ls`, or `head` of a workspace file, with
+no redirect and no user text, skips the model. User text still asks the
+model for a veto. If the model is unconfigured, unreachable, or times
+out, only that pure shape stays allowed. Every other static candidate
+asks.
+
 A shell compound is split only on an unquoted `|` or `&&`. A leading
 literal `cd` under `/work` may be peeled when the directory stays
 inside the workspace. `;`, `||`, a redirection, a substitution, a
@@ -755,8 +771,14 @@ part is in the set. A protected or secret path in any part asks. The
 audit row is `decision=allow` and
 `actor=auto_readonly`. A failed audit write does not allow. The
 classifier can raise a level or time out. It cannot be the reason for
-an allow. An enabled decision model does not fall through to this
-allow. A model failure asks. The Linux literal check used by other
+an allow. With the decision model enabled and `static_allow_first`
+left at its default false, the model does not fall through to this
+allow. A model failure asks. When managed policy sets
+`static_allow_first`, this allow is decided before the model, and the
+model can only veto it. A pure `cat`, `ls`, or `head` of a workspace
+file with no redirect and no user text skips the model. If the model
+is unavailable, only that pure shape stays allowed. Every other
+candidate asks. The Linux literal check used by other
 non-human allows still applies.
 
 ## Auto-approval ceiling
@@ -791,12 +813,18 @@ enabled, then the ceiling. Read-only auto-allow, when its own knob is
 on, is the next check after the model. It does not widen this ceiling.
 The model does not run on a resumed approval. A model deny, a model
 ask, and a model failure do not fall through to the ceiling or to
-read-only auto-allow. A model allow is an allow only when managed
+read-only auto-allow. That order is the default.
+Managed `static_allow_first` (default false) runs a ceiling match or a
+read-only auto-allow before the model. The model can veto that allow.
+It cannot create an allow. With no model, only a pure `cat`, `ls`, or
+`head` of a workspace file with no redirect is allowed on that path.
+Every other static candidate asks. A model allow is an allow only when managed
 `model_may_allow` is on and the command is a literal, eligible,
 non-compound call that is not critical, has no git risk, does not
 name a protected or git-secret path, and is not a git command whose
 table row writes or is hard, on Linux. Any other model allow
-is an ask. A git write stays an ask when the model says allow. A one-time approval is consumed before
+is an ask. The veto path does not use `model_may_allow`: a model allow
+there keeps the static actor, and a model ask or deny replaces it. A git write stays an ask when the model says allow. A one-time approval is consumed before
 the ask rule, so the next identical call asks again. An ask rule still
 wins over the ceiling and over the decision model, including a pattern
 or legacy ask. It does not win over the hard deny.
@@ -1333,6 +1361,7 @@ go test -v ./web/... | grep -i skip
 - auto-allow asks when the OS is not Linux; a deny still denies
 - a classifier reply cannot lower a level, and it cannot allow a compound, critical, git-risk, non-literal, or ineligible command
 - a decision model is off unless policy enables it; a deny, an ask, a timeout, bad JSON, and a non-loopback URL do not fall through; a model allow is an ask unless managed `model_may_allow` is on and the command may be allowed; a git command whose table row writes or is hard stays an ask; a deny rule, a one-time approval, and an ask rule win without calling the model
+- `static_allow_first` is managed-only and defaults to false; when it is on, a ceiling or read-only allow is decided before the model and the model can only veto; a pure cat, ls, or head with no redirect and no user text skips the model; with no model only that pure shape is allowed
 - a nested `.gitattributes` or the system git config asks the same way as the root attributes file
 - broker routes and the other permission routes require an admin token, including when none is configured
 - resolved critical-path forms, including a relative `cd`, a symlink, and a glob

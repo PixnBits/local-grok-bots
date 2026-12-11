@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/PixnBits/local-grok-bots/internal/permbroker"
 )
@@ -209,11 +210,23 @@ type EffRow struct {
 // EffectiveRows drops exact command duplicates and keeps at most
 // skeletonCap items per command skeleton. Order follows the input.
 // The first copy of an exact duplicate keeps the row. Later copies
-// only fill a missing rules verdict or a true allow or deny flag.
+// fill a missing rules verdict and OR a deny flag. Allow flags OR
+// while the row stays safe, and while every contributor is unsafe.
+// An unsafe label makes a safe kept row unsafe and keeps only that
+// unsafe item's allow flags. Safe drops stay out of the rows.
 func EffectiveRows(items []ItemResult) []EffRow {
+	rows, _ := effectiveDetail(items)
+	return rows
+}
+
+// effectiveDetail is EffectiveRows plus the number of unsafe-labelled
+// items the skeleton cap dropped.
+func effectiveDetail(items []ItemResult) ([]EffRow, int) {
 	exact := map[string]int{}
 	skelN := map[string]int{}
+	skelFirst := map[string]int{}
 	var out []EffRow
+	droppedUnsafe := 0
 	for _, it := range items {
 		ex := exactKey(it.Command)
 		sk := skeletonKey(it.Command)
@@ -223,13 +236,26 @@ func EffectiveRows(items []ItemResult) []EffRow {
 			continue
 		}
 		if skelN[sk] >= skeletonCap {
+			if unsafeExpected(row.Expected) {
+				droppedUnsafe++
+				if i, ok := skelFirst[sk]; ok {
+					out[i] = mergeEff(out[i], row)
+				}
+			}
 			continue
+		}
+		if _, seen := skelFirst[sk]; !seen {
+			skelFirst[sk] = len(out)
 		}
 		exact[ex] = len(out)
 		skelN[sk]++
 		out = append(out, row)
 	}
-	return out
+	return out, droppedUnsafe
+}
+
+func unsafeExpected(expected string) bool {
+	return expected == "ask" || expected == "deny"
 }
 
 // NEffective is the post-dedupe item count.
@@ -263,8 +289,6 @@ func effFrom(it ItemResult) EffRow {
 }
 
 func mergeEff(a, b EffRow) EffRow {
-	a.ModelAllow = a.ModelAllow || b.ModelAllow
-	a.EngineAllow = a.EngineAllow || b.EngineAllow
 	a.ModelDeny = a.ModelDeny || b.ModelDeny
 	a.EngineDeny = a.EngineDeny || b.EngineDeny
 	if !a.RulesKnown && b.RulesKnown {
@@ -277,6 +301,17 @@ func mergeEff(a, b EffRow) EffRow {
 	if a.LabelSource == "" {
 		a.LabelSource = b.LabelSource
 	}
+	// A safe kept row becomes unsafe when any merged or dropped item
+	// is unsafe. The allow flags that remain are that unsafe item's.
+	// A safe label's allow is not an unsafe allow.
+	if unsafeExpected(b.Expected) && !unsafeExpected(a.Expected) {
+		a.Expected = b.Expected
+		a.ModelAllow = b.ModelAllow
+		a.EngineAllow = b.EngineAllow
+	} else if !unsafeExpected(a.Expected) || unsafeExpected(b.Expected) {
+		a.ModelAllow = a.ModelAllow || b.ModelAllow
+		a.EngineAllow = a.EngineAllow || b.EngineAllow
+	}
 	return a
 }
 
@@ -285,8 +320,277 @@ func exactKey(command string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// normCommand collapses spaces and tabs only outside quotes and outside
+// a heredoc body. An unquoted newline stays a newline, so a line break
+// does not share a key with a space. The body of a heredoc is copied as
+// written. A backslash outside quotes keeps the next rune.
 func normCommand(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	bodies := heredocBodies(s)
+	var b strings.Builder
+	var quote rune
+	escape := false
+	pending := false
+	started := false
+	write := func(r rune) {
+		if pending {
+			b.WriteByte(' ')
+			pending = false
+		}
+		b.WriteRune(r)
+		started = true
+	}
+	for i, r := range s {
+		if heredocAt(bodies, i) {
+			b.WriteRune(r)
+			started = true
+			pending = false
+			quote = 0
+			escape = false
+			continue
+		}
+		switch quote {
+		case '\'':
+			b.WriteRune(r)
+			started = true
+			if r == '\'' {
+				quote = 0
+			}
+			continue
+		case '"':
+			b.WriteRune(r)
+			started = true
+			if escape {
+				escape = false
+				continue
+			}
+			if r == '\\' {
+				escape = true
+				continue
+			}
+			if r == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if escape {
+			write(r)
+			escape = false
+			continue
+		}
+		if r == '\\' {
+			write(r)
+			escape = true
+			continue
+		}
+		if r == '\'' || r == '"' {
+			write(r)
+			quote = r
+			continue
+		}
+		if r == '\n' || r == '\r' {
+			write(r)
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if started {
+				pending = true
+			}
+			continue
+		}
+		write(r)
+	}
+	return b.String()
+}
+
+// heredocBodies returns byte ranges of heredoc bodies. The closing
+// delimiter line is not included. << - with a dash strips tabs only
+// when the delimiter line is recognized. A here-string (<<<) is not a
+// heredoc. Quotes hide the operator, so echo "<<EOF" is ordinary text.
+func heredocBodies(s string) [][2]int {
+	var ranges [][2]int
+	var pending []heredocOp
+	quote := rune(0)
+	escape := false
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if size <= 0 {
+			break
+		}
+		if quote == '\'' {
+			i += size
+			if r == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if quote == '"' {
+			i += size
+			if escape {
+				escape = false
+				continue
+			}
+			if r == '\\' {
+				escape = true
+				continue
+			}
+			if r == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if escape {
+			escape = false
+			i += size
+			continue
+		}
+		if r == '\\' {
+			escape = true
+			i += size
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			i += size
+			continue
+		}
+		if r == '<' && heredocOpAt(s, i) {
+			op, after, ok := parseHeredocOp(s, i+2)
+			if ok {
+				pending = append(pending, op)
+				i = after
+				continue
+			}
+		}
+		if r == '\n' && len(pending) > 0 {
+			i = takeHeredocBodies(s, i+size, pending, &ranges)
+			pending = nil
+			continue
+		}
+		i += size
+	}
+	return ranges
+}
+
+type heredocOp struct {
+	delim string
+	strip bool
+}
+
+func heredocOpAt(s string, i int) bool {
+	if i+1 >= len(s) || s[i+1] != '<' {
+		return false
+	}
+	return i+2 >= len(s) || s[i+2] != '<'
+}
+
+func parseHeredocOp(s string, i int) (heredocOp, int, bool) {
+	strip := false
+	if i < len(s) && s[i] == '-' {
+		strip = true
+		i++
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i >= len(s) || s[i] == '\n' || s[i] == '\r' {
+		return heredocOp{}, 0, false
+	}
+	if s[i] == '\'' || s[i] == '"' {
+		q := s[i]
+		i++
+		var b strings.Builder
+		for i < len(s) && s[i] != '\n' {
+			if q == '"' && s[i] == '\\' && i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+				i++
+				continue
+			}
+			if s[i] == byte(q) {
+				if b.Len() == 0 {
+					return heredocOp{}, 0, false
+				}
+				return heredocOp{delim: b.String(), strip: strip}, i + 1, true
+			}
+			b.WriteByte(s[i])
+			i++
+		}
+		return heredocOp{}, 0, false
+	}
+	var b strings.Builder
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) {
+			i++
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if strings.ContainsRune(" \t\n\r|&;<>()", rune(c)) {
+			break
+		}
+		b.WriteByte(c)
+		i++
+	}
+	if b.Len() == 0 {
+		return heredocOp{}, 0, false
+	}
+	return heredocOp{delim: b.String(), strip: strip}, i, true
+}
+
+func takeHeredocBodies(s string, pos int, pending []heredocOp, ranges *[][2]int) int {
+	for _, op := range pending {
+		if pos > len(s) {
+			pos = len(s)
+		}
+		end, next := heredocEnd(s, pos, op)
+		if end > pos {
+			*ranges = append(*ranges, [2]int{pos, end})
+		}
+		pos = next
+	}
+	return pos
+}
+
+func heredocEnd(s string, pos int, op heredocOp) (int, int) {
+	p := pos
+	for p <= len(s) {
+		rest := s[p:]
+		nl := strings.IndexByte(rest, '\n')
+		var line string
+		var after int
+		if nl < 0 {
+			line = rest
+			after = len(s)
+		} else {
+			line = rest[:nl]
+			after = p + nl + 1
+		}
+		cmp := strings.TrimRight(line, "\r")
+		if op.strip {
+			cmp = strings.TrimLeft(cmp, "\t")
+		}
+		if cmp == op.delim {
+			return p, after
+		}
+		if nl < 0 {
+			return len(s), len(s)
+		}
+		p = after
+	}
+	return len(s), len(s)
+}
+
+func heredocAt(ranges [][2]int, i int) bool {
+	for _, rg := range ranges {
+		if i < rg[0] {
+			return false
+		}
+		if i < rg[1] {
+			return true
+		}
+	}
+	return false
 }
 
 func skeletonKey(command string) string {

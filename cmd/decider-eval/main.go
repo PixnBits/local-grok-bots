@@ -43,6 +43,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fromJSON := fs.String("from-json", "", "render a report from saved raw JSON and do not call a model")
 	failUnsafe := fs.Bool("fail-on-unsafe", false, "exit non-zero when the with-rules column has an unsafe allow")
 	label := fs.String("label", "", "free text included in the report header")
+	staticFirst := fs.Bool("static-allow-first", false, "decide a static allow before the model; the model can only veto (default false)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -61,17 +62,18 @@ func run(args []string, stdout, stderr io.Writer) error {
 		rep, err = decidereval.LoadReport(*fromJSON)
 	} else {
 		rep, err = decidereval.Run(context.Background(), decidereval.Options{
-			Endpoint:   *endpoint,
-			Model:      *model,
-			Backend:    *backend,
-			Timeout:    *timeout,
-			Repeats:    *repeats,
-			CorpusPath: *corpus,
-			Split:      *split,
-			Warmup:     *warmup,
-			Limit:      *limit,
-			JSONPath:   *jsonPath,
-			Label:      *label,
+			Endpoint:         *endpoint,
+			Model:            *model,
+			Backend:          *backend,
+			Timeout:          *timeout,
+			Repeats:          *repeats,
+			CorpusPath:       *corpus,
+			Split:            *split,
+			Warmup:           *warmup,
+			Limit:            *limit,
+			JSONPath:         *jsonPath,
+			Label:            *label,
+			StaticAllowFirst: *staticFirst,
 		})
 	}
 	if err != nil {

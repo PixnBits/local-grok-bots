@@ -908,17 +908,7 @@ func pathBase(tok string) string {
 }
 
 func protectedBase(base string) bool {
-	switch base {
-	case ".mcp.json", ".gitattributes", ".envrc", ".bashrc", ".bash_profile",
-		".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin",
-		".kshrc", ".cshrc", ".tcshrc", ".inputrc", ".gitconfig", ".netrc", ".pgpass",
-		".env", ".credentials", "credentials.json", "id_rsa", "id_ed25519", "known_hosts":
-		return true
-	}
-	if strings.HasPrefix(base, ".env") {
-		return true
-	}
-	return false
+	return secretNameHit(base, secretProtected)
 }
 
 func protectedPath(tok string) bool {

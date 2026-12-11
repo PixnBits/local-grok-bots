@@ -50,6 +50,38 @@ func (e *Engine) staticReadonlyShape(req Request, in inspected) bool {
 	return readonlyCommandOK(commandRaw(in), req.Cwd, ws)
 }
 
+// pureReadonlyShape is the static-allow-first skip set: one cat, ls, or
+// head of workspace paths, and no redirect. User text is not part of
+// the shape. The auto-allow toggle is not part of it either. The caller
+// still requires a ceiling or a read-only auto-allow before this can
+// allow a command.
+func (e *Engine) pureReadonlyShape(req Request, in inspected) bool {
+	if e == nil || in.Compound || !e.staticReadonlyShape(req, in) {
+		return false
+	}
+	if commandHasRedirect(commandRaw(in)) {
+		return false
+	}
+	if len(in.Argv) == 0 {
+		return false
+	}
+	switch baseName(in.Argv[0]) {
+	case "cat", "ls", "head":
+	default:
+		return false
+	}
+	paths, _, ok := readFileShape(in.Argv)
+	if !ok {
+		return false
+	}
+	for _, p := range paths {
+		if pureSecretBase(strings.ToLower(pathBase(p))) {
+			return false
+		}
+	}
+	return true
+}
+
 // readonlyCommandOK is true when every part is in the fixed set and every
 // path stays inside workspace. One leading cd /work or cd /work/<sub>
 // joined by && is peeled first. Its target must stay inside.
@@ -158,8 +190,7 @@ func readonlyPathRefused(p string) bool {
 	if protectedPath(p) || secretAskPath(p) {
 		return true
 	}
-	base := strings.ToLower(pathBase(p))
-	return base == "policy.toml"
+	return secretNameHit(strings.ToLower(pathBase(p)), secretReadonly)
 }
 
 func gitReadonlyArgv(argv []string, cwd, workspace string) bool {
