@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/PixnBits/local-grok-bots/internal/clisession"
 	"github.com/PixnBits/local-grok-bots/internal/sandbox"
+	"github.com/PixnBits/local-grok-bots/internal/store"
 )
 
 func (a *App) toolReadFile(botID string, args map[string]any) (string, error) {
@@ -57,8 +60,24 @@ func (a *App) toolWriteFile(botID string, args map[string]any) (string, error) {
 	return `{"ok":true}`, nil
 }
 
-func (a *App) toolEditFile(botID string, args map[string]any) (string, error) {
-	root, err := a.shellWorkspace(botID)
+func editToolInput(args map[string]any) ([]byte, error) {
+	body := map[string]any{
+		"path":       strArg(args, "path"),
+		"old_string": strArg(args, "old_string"),
+		"new_string": strArg(args, "new_string"),
+	}
+	if v, ok := args["expected_count"]; ok {
+		body["expected_count"] = v
+	}
+	return json.Marshal(body)
+}
+
+func editOnceKey(args map[string]any) string {
+	return "edit_file:" + strArg(args, "path")
+}
+
+func (a *App) toolEditFile(ctx context.Context, bot store.Bot, args map[string]any) (string, error) {
+	root, err := a.shellWorkspace(bot.ID)
 	if err != nil {
 		return "", err
 	}
@@ -66,8 +85,11 @@ func (a *App) toolEditFile(botID string, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := a.gateEditFile(ctx, bot, args); err != nil {
+		return "", err
+	}
 	if err := sandbox.CheckWrite(root, filepath.Join(root, rel)); err != nil {
-		a.log(botID, "sandbox_block", map[string]any{"path": rel, "detail": err.Error()})
+		a.log(bot.ID, "sandbox_block", map[string]any{"path": rel, "detail": err.Error()})
 		return "", err
 	}
 	old := strArg(args, "old_string")

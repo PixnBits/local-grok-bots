@@ -969,7 +969,13 @@ func (a *App) resumeApproved(ck checkpoint) {
 	a.broker.SetBotContext(ck.BotID, ws, repos)
 	a.noteBotDescription(bot.ID, bot.Description)
 	cmd := shellCommandOf(ck.ToolArgs)
-	raw, err := json.Marshal(map[string]string{"command": cmd})
+	var raw []byte
+	if ck.ToolName == "edit_file" {
+		raw, err = editToolInput(ck.ToolArgs)
+		cmd = editOnceKey(ck.ToolArgs)
+	} else {
+		raw, err = json.Marshal(map[string]string{"command": cmd})
+	}
 	if err != nil {
 		a.refuseCheckpoint(ck, "policy")
 		return
