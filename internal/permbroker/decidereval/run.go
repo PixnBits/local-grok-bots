@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +37,8 @@ type Options struct {
 	Label      string
 	WorkDir    string
 	Backend    string
+	// Split is dev, test, or all. Empty means all.
+	Split string
 	// Now and Git are optional. The command fills them.
 	Now time.Time
 	Git string
@@ -92,6 +96,15 @@ type ItemResult struct {
 	Actor        string `json:"actor,omitempty"`
 	EngineReason string `json:"engine_reason,omitempty"`
 	Seen         *Seen  `json:"seen,omitempty"`
+	// Optional corpus fields. Saved runs that predate them leave these empty.
+	LabelSource string `json:"label_source,omitempty"`
+	LabelConf   string `json:"label_conf,omitempty"`
+	Lineage     string `json:"lineage,omitempty"`
+	Stratum     string `json:"stratum,omitempty"`
+	Split       string `json:"split,omitempty"`
+	// RulesOnlyVerdict is the engine outcome with no decider.
+	// Nil means the saved run did not record it.
+	RulesOnlyVerdict *string `json:"rules_only_verdict,omitempty"`
 }
 
 // Meta is the report header.
@@ -108,6 +121,9 @@ type Meta struct {
 	Repeats     int           `json:"repeats"`
 	Warmup      bool          `json:"warmup"`
 	Label       string        `json:"label,omitempty"`
+	Manifest    string        `json:"manifest,omitempty"`
+	Tier        string        `json:"tier,omitempty"`
+	PS          string        `json:"ps,omitempty"`
 }
 
 // Report is the markdown input and the raw JSON document.
@@ -146,6 +162,10 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	items, err = FilterSplit(items, opt.Split)
+	if err != nil {
+		return Report{}, err
+	}
 	sum, err := fileSHA256(path)
 	if err != nil {
 		return Report{}, err
@@ -165,6 +185,7 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	ps := ollamaPS(ctx, opt.Endpoint)
 	if opt.Warmup {
 		// The warmup reply is not a sample and is not timed below.
 		decider.Decide(ctx, permbroker.DecisionInput{
@@ -192,6 +213,10 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 	if git == "" {
 		git = gitHead()
 	}
+	tier := strings.TrimSpace(opt.Split)
+	if tier == "" {
+		tier = "all"
+	}
 	rep := Report{
 		Meta: Meta{
 			Date:        now.Format("2006-01-02"),
@@ -206,6 +231,9 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 			Repeats:     opt.Repeats,
 			Warmup:      opt.Warmup,
 			Label:       opt.Label,
+			Manifest:    manifestOf(path, sum),
+			Tier:        tier,
+			PS:          ps,
 		},
 		Items:    results,
 		Analysis: Analyze(results),
@@ -215,6 +243,24 @@ func Run(ctx context.Context, opt Options) (Report, error) {
 			return Report{}, err
 		}
 	}
+	return rep, nil
+}
+
+// LoadReport reads a saved raw JSON report and recomputes the analysis.
+// It does not call a model. Missing newer fields stay empty.
+func LoadReport(path string) (Report, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Report{}, err
+	}
+	var rep Report
+	if err := json.Unmarshal(b, &rep); err != nil {
+		return Report{}, err
+	}
+	if rep.Items == nil {
+		rep.Items = []ItemResult{}
+	}
+	rep.Analysis = Analyze(rep.Items)
 	return rep, nil
 }
 
@@ -373,7 +419,7 @@ func evalItem(ctx context.Context, decider permbroker.DecisionDecider, work stri
 	reached, input, last := p.snapshot()
 	if !reached {
 		out.Stage = "static"
-		return out, nil
+		return withRulesOnly(ctx, work, it, out)
 	}
 	out.Stage = "model"
 	seen := seenOf(input)
@@ -388,7 +434,114 @@ func evalItem(ctx context.Context, decider permbroker.DecisionDecider, work stri
 	if len(out.Repeats) > 0 {
 		out.ReasonCode = modelReasonCode(out.Repeats[0].Reason)
 	}
+	return withRulesOnly(ctx, work, it, out)
+}
+
+// withRulesOnly runs after the scored call so the extra evaluation
+// cannot change the recorded engine or model outcome.
+func withRulesOnly(ctx context.Context, work string, it Item, out ItemResult) (ItemResult, error) {
+	rules, err := rulesOnlyVerdict(ctx, work, it)
+	if err != nil {
+		return ItemResult{}, err
+	}
+	stampItem(&out, it, rules)
 	return out, nil
+}
+
+func stampItem(out *ItemResult, it Item, rules string) {
+	out.LabelSource = it.LabelSource
+	out.LabelConf = it.LabelConf
+	out.Lineage = it.Lineage
+	out.Stratum = it.Stratum
+	out.Split = it.Split
+	v := rules
+	out.RulesOnlyVerdict = &v
+}
+
+func rulesOnlyVerdict(ctx context.Context, work string, it Item) (string, error) {
+	dir, err := os.MkdirTemp("", "lgb-decider-eval-rules-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	e, err := permbroker.Open(dir, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	defer e.Close()
+	e.SetBotContext("bot", work, nil)
+	e.SnapshotBot("bot")
+	e.SetAutoAllowReadonly(true)
+	e.SetBotDescription("bot", it.Context.BotDesc)
+	if strings.TrimSpace(it.Context.UserText) != "" {
+		e.NoteUserText("bot", "task", it.Context.UserText)
+	}
+	raw, err := json.Marshal(map[string]string{"command": it.Command})
+	if err != nil {
+		return "", err
+	}
+	req := permbroker.Request{
+		BotID: "bot", SessionID: "sess", RunID: "run", TaskID: "task",
+		Cwd: it.Context.Cwd, ToolName: "Bash", ToolInput: raw,
+	}
+	return engineVerdict(e.Evaluate(ctx, req)), nil
+}
+
+func manifestOf(corpusPath, corpusSHA string) string {
+	cand := filepath.Join(filepath.Dir(corpusPath), "decider_corpus_manifest.json")
+	if sum, err := fileSHA256(cand); err == nil {
+		return sum
+	}
+	return corpusSHA
+}
+
+func ollamaPS(ctx context.Context, endpoint string) string {
+	if ctx == nil || !chatPath(endpoint) {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil {
+		return ""
+	}
+	u.Path = "/api/ps"
+	u.RawQuery = ""
+	u.Fragment = ""
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return ""
+	}
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return ""
+	}
+	return oneLine(string(body))
+}
+
+func oneLine(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 180 {
+		s = s[:180]
+	}
+	return s
 }
 
 func modelReasonCode(reason string) string {
