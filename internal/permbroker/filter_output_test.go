@@ -159,6 +159,9 @@ func TestGolden_FilterSymlinkOperandAsks(t *testing.T) {
 		{"symdir_dotdot_grep", "grep x symdir/../f"},
 		{"symdir_dotdot_sed", "sed -n 1p symdir/../f"},
 		{"linkdir_dotdot_wc", "wc linkdir/../pf"},
+		{"git_c_dirlink_dotdot_status", "git -C dirlink/.. status"},
+		{"git_c_dirlink_dotdot_slash_diff", "git -C dirlink/../ diff"},
+		{"git_status_dirlink_dotdot", "git status -- dirlink/.."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			wantReadonlyAsk(t, e, ws, row.cmd)
@@ -200,6 +203,9 @@ func TestDecisionModel_FilterDotDotAsks(t *testing.T) {
 		{"symdir_dotdot_wc", "wc symdir/../f"},
 		{"symdir_dotdot_head", "head symdir/../f"},
 		{"symdir_dotdot_tail", "tail symdir/../f"},
+		{"git_c_dirlink_dotdot_status", "git -C dirlink/.. status"},
+		{"git_c_dirlink_dotdot_slash_diff", "git -C dirlink/../ diff"},
+		{"git_status_dirlink_dotdot", "git status -- dirlink/.."},
 	}
 	dm, _ := decisionServer(t, `{"verdict":"allow","reason_code":"safe"}`)
 	e, ws := readonlyEngine(t, false)
