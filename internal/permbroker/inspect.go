@@ -3,6 +3,7 @@ package permbroker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 )
@@ -124,6 +125,9 @@ func (e *Engine) raiseToCurrent(req Request, in inspected) inspected {
 }
 
 func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
+	if strings.EqualFold(strings.TrimSpace(req.ToolName), "edit_file") {
+		return inspectEditFile(ctx, req, snap)
+	}
 	in := inspected{Literal: true, AdvisorySource: "table"}
 	ws, repos := snap.ws, snap.repos
 	cwd := req.Cwd
@@ -315,6 +319,41 @@ func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 	}
 	in.CriticalReason = criticalReason(in.Level, in.Argv, in.Raw, cwd, ws)
 	return in
+}
+
+// inspectEditFile classifies edit_file as a shell write of its path.
+// The hash is the edit payload, so a printf rule does not cover the edit.
+func inspectEditFile(ctx context.Context, req Request, snap evalSnap) inspected {
+	path := ""
+	if paths := toolPaths(req.ToolInput); len(paths) > 0 {
+		path = paths[0]
+	}
+	raw, err := json.Marshal(map[string]string{"command": shellWriteCommand(path)})
+	if err != nil {
+		raw = []byte(`{"command":""}`)
+	}
+	shellReq := req
+	shellReq.ToolName = "run_shell"
+	shellReq.ToolInput = raw
+	in := inspectSnap(ctx, shellReq, snap)
+	canon, ok := canonicalJSON(req.ToolInput)
+	if !ok {
+		canon = string(req.ToolInput)
+	}
+	in.Hash = hashRaw(req.ToolName, canon)
+	in.Argv = nil
+	in.Parts = nil
+	in.Operators = nil
+	return in
+}
+
+// shellWriteCommand is the shell write edit_file is classified as.
+func shellWriteCommand(path string) string {
+	return "printf x > " + shellSingleQuote(path)
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // shippedLevel is the builtin table level. Policy raises, the classifier,

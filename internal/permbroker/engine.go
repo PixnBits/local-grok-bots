@@ -237,6 +237,10 @@ type token struct {
 	// approval until the task id changes. The same task still uses
 	// the grant or the rule, including the non-literal refusal.
 	HoldTask string
+	// ResumeFor reserves a run-scoped native once-token for ResumeEval
+	// of that pending id. A plain retry of that run must not consume it.
+	// A direct call with no run id leaves this empty.
+	ResumeFor string
 }
 
 type grant struct {
@@ -2407,10 +2411,18 @@ func (e *Engine) keepOnceToken(item *pendingItem, holdTask string) {
 	if item == nil {
 		return
 	}
+	resumeFor := ""
+	// A run-scoped native approval is resumed by ResumeEval. A plain
+	// retry of that run must not take the token first. Hook and empty
+	// origins stay takeable, and so does a direct call with no run id.
+	// A native critical approval is a bind, not this token.
+	if holdTask == "" && item.Origin == OriginNative && strings.TrimSpace(item.RunID) != "" {
+		resumeFor = item.ID
+	}
 	e.tokens = append(e.tokens, token{
 		BotID: item.BotID, SessionID: item.SessionID, Tool: item.Tool,
 		Hash: item.InputHash, Cwd: item.Cwd, Expires: e.now().Add(e.approvalTTL()),
-		HoldTask: holdTask,
+		HoldTask: holdTask, ResumeFor: resumeFor,
 	})
 }
 
@@ -2435,6 +2447,9 @@ func (e *Engine) takeToken(ctx context.Context, req Request, in inspected) (toke
 			continue
 		}
 		if t.HoldTask != "" && t.HoldTask == req.TaskID {
+			continue
+		}
+		if t.ResumeFor != "" && t.ResumeFor != req.ResumeID {
 			continue
 		}
 		if t.Tool == "" || t.Tool != want {

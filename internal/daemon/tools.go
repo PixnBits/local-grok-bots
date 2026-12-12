@@ -516,7 +516,7 @@ func (a *App) dispatchTool(ctx context.Context, bot store.Bot, name string, args
 	case "write_file":
 		return a.toolWriteFile(bot.ID, args)
 	case "edit_file":
-		return a.toolEditFile(bot.ID, args)
+		return a.toolEditFile(ctx, bot, args)
 	case "delete_file":
 		return a.toolDeleteFile(bot.ID, args)
 	case "create_pr":

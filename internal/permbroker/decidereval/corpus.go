@@ -402,6 +402,10 @@ func normCommand(s string) string {
 	return b.String()
 }
 
+// heredocPendingCap is how many heredoc operators one line may queue.
+// Real commands use one or two. Operators past the cap are ordinary text.
+const heredocPendingCap = 8
+
 // heredocBodies returns byte ranges of heredoc bodies. The closing
 // delimiter line is not included. << - with a dash strips tabs only
 // when the delimiter line is recognized. A here-string (<<<) is not a
@@ -456,7 +460,11 @@ func heredocBodies(s string) [][2]int {
 		if r == '<' && heredocOpAt(s, i) {
 			op, after, ok := parseHeredocOp(s, i+2)
 			if ok {
-				pending = append(pending, op)
+				// One line of operators must not queue an unbounded scan.
+				// Further operators stay ordinary text.
+				if len(pending) < heredocPendingCap {
+					pending = append(pending, op)
+				}
 				i = after
 				continue
 			}
