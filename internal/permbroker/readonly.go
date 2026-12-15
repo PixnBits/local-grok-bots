@@ -1,7 +1,6 @@
 package permbroker
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -93,19 +92,17 @@ func (e *Engine) pureReadonlyShape(req Request, in inspected) bool {
 	return true
 }
 
-// pureSecretLinkTarget is true when p is a symlink whose resolved target
-// stays inside workspace and that target looks secret. A link that leaves
-// the workspace is already refused before the pure skip.
+// pureSecretLinkTarget is true when the resolved path stays inside
+// workspace and that target looks secret. Intermediate directory links
+// count. The resolved workspace-relative path gets the same checks a
+// spelled path gets. A link that leaves the workspace is already
+// refused before the pure skip.
 func pureSecretLinkTarget(p, cwd, workspace string) bool {
 	if strings.TrimSpace(workspace) == "" {
 		return false
 	}
 	abs := hostAbs(p, cwd, workspace)
 	if abs == "" {
-		return false
-	}
-	info, err := os.Lstat(abs)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
 		return false
 	}
 	real, err := filepath.EvalSymlinks(abs)
@@ -123,7 +120,7 @@ func pureSecretLinkTarget(p, cwd, workspace string) bool {
 	if err != nil {
 		return true
 	}
-	return pureSecretPath(rel)
+	return pureSecretPath(rel) || readonlyPathRefused(rel)
 }
 
 // readonlyCommandOK is true when every part is in the fixed set and every
@@ -210,7 +207,7 @@ func readonlyPart(argv []string, cwd, workspace string) bool {
 		return filterOperandsInside(argv, cwd, workspace)
 	}
 	for _, p := range paths {
-		if readonlyPathRefused(p) || !operandInside(p, cwd, workspace) {
+		if readonlyPathRefused(p) || pureSecretLinkTarget(p, cwd, workspace) || !operandInside(p, cwd, workspace) {
 			return false
 		}
 	}
@@ -223,7 +220,7 @@ func filterOperandsInside(argv []string, cwd, workspace string) bool {
 		return false
 	}
 	for _, p := range files {
-		if readonlyPathRefused(p) || !operandInside(p, cwd, workspace) {
+		if readonlyPathRefused(p) || pureSecretLinkTarget(p, cwd, workspace) || !operandInside(p, cwd, workspace) {
 			return false
 		}
 	}

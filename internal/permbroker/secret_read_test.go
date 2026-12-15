@@ -52,6 +52,91 @@ func TestSecretLookingReadsAreNotPure(t *testing.T) {
 		}
 	})
 
+	t.Run("dir-symlink-secrets", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		if err := os.MkdirAll(filepath.Join(ws, "secrets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "secrets", "x"), []byte("k\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("secrets", filepath.Join(ws, "d")); err != nil {
+			t.Fatal(err)
+		}
+		if d := readonlyEval(e, ws, "cat /work/d/x"); d.Verdict == VerdictAllow {
+			t.Fatalf("dir symlink allow %+v", d)
+		}
+	})
+
+	t.Run("dir-symlink-ssh", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		if err := os.MkdirAll(filepath.Join(ws, ".ssh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".ssh", "config"), []byte("Host *\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(".ssh", filepath.Join(ws, "d")); err != nil {
+			t.Fatal(err)
+		}
+		if d := readonlyEval(e, ws, "cat /work/d/config"); d.Verdict == VerdictAllow {
+			t.Fatalf("ssh dir symlink allow %+v", d)
+		}
+	})
+
+	t.Run("file-symlink-ssh-config", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		if err := os.MkdirAll(filepath.Join(ws, ".ssh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".ssh", "config"), []byte("Host *\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(".ssh/config", filepath.Join(ws, "plain.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if d := readonlyEval(e, ws, "cat /work/plain.txt"); d.Verdict == VerdictAllow {
+			t.Fatalf("ssh file symlink allow %+v", d)
+		}
+	})
+
+	t.Run("file-symlink-aws-credentials", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		if err := os.MkdirAll(filepath.Join(ws, ".aws"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".aws", "credentials"), []byte("k\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(".aws/credentials", filepath.Join(ws, "plain.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if d := readonlyEval(e, ws, "cat /work/plain.txt"); d.Verdict == VerdictAllow {
+			t.Fatalf("aws file symlink allow %+v", d)
+		}
+	})
+
+	t.Run("file-symlink-kube-config", func(t *testing.T) {
+		e, ws := readonlyEngine(t, true)
+		e.SetStaticAllowFirst(true)
+		if err := os.MkdirAll(filepath.Join(ws, ".kube"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".kube", "config"), []byte("k\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(".kube/config", filepath.Join(ws, "plain.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if d := readonlyEval(e, ws, "cat /work/plain.txt"); d.Verdict == VerdictAllow {
+			t.Fatalf("kube file symlink allow %+v", d)
+		}
+	})
+
 	t.Run("ordinary-toml-stays", func(t *testing.T) {
 		e, ws := readonlyEngine(t, true)
 		e.SetStaticAllowFirst(true)
