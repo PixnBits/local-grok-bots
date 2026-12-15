@@ -808,10 +808,10 @@ func (a *App) gateShell(ctx context.Context, bot store.Bot, command string) (boo
 	return true, nil
 }
 
-// gateEditFile asks the broker before edit_file when the hook broker is on.
-// The verdict matches a shell write of the same path. write_file and
-// delete_file stay ungated. Broker off leaves the edit alone.
-func (a *App) gateEditFile(ctx context.Context, bot store.Bot, args map[string]any) error {
+// gateFileWrite asks the broker before edit_file, write_file, or delete_file
+// when the hook broker is on. The verdict matches a shell write of the same
+// path, or rm for delete_file. Broker off leaves the call alone.
+func (a *App) gateFileWrite(ctx context.Context, bot store.Bot, tool string, args map[string]any) error {
 	if a == nil || a.broker == nil || !a.effPol(bot.ID).BrokerHook(bot.ID) {
 		return nil
 	}
@@ -826,20 +826,21 @@ func (a *App) gateEditFile(ctx context.Context, bot store.Bot, args map[string]a
 	if cerr != nil {
 		return cerr
 	}
-	if a.takeShellOnce(ctx, bot.ID, editOnceKey(args), cwd) {
+	onceKey := fileOnceKey(tool, args)
+	if a.takeShellOnce(ctx, bot.ID, onceKey, cwd) {
 		return nil
 	}
-	if a.shellOnceForeign(ctx, bot.ID, editOnceKey(args), cwd) {
+	if a.shellOnceForeign(ctx, bot.ID, onceKey, cwd) {
 		return &toolDeniedError{detail: toolDeniedMarker}
 	}
-	raw, err := editToolInput(args)
+	raw, err := fileToolInput(tool, args)
 	if err != nil {
 		return &toolDeniedError{detail: toolDeniedMarker}
 	}
 	d := a.broker.Evaluate(ctx, permbroker.Request{
 		BotID: bot.ID, SessionID: "shell:" + bot.ID, RunID: runIDFrom(ctx),
 		TaskID: a.broker.UserTask(bot.ID), Cwd: cwd, Workspace: ws, Repos: repos,
-		ToolName: "edit_file", ToolInput: raw, Origin: permbroker.OriginNative,
+		ToolName: tool, ToolInput: raw, Origin: permbroker.OriginNative,
 	})
 	if d.Verdict != permbroker.VerdictAllow {
 		if d.PendingID != "" {

@@ -20,11 +20,7 @@ func TestEditFileUsesBrokerLikeShellWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := app.dispatchTool(ctx, bot, "write_file", map[string]any{
-		"path": "notes/a.txt", "content": "one",
-	}); err != nil {
-		t.Fatalf("write_file %v", err)
-	}
+	plantWorkspaceFile(t, app, bot.ID, "notes/a.txt", "one")
 	args := map[string]any{"path": "notes/a.txt", "old_string": "one", "new_string": "two"}
 	out, err := app.dispatchTool(ctx, bot, "edit_file", args)
 	if err == nil || !strings.Contains(err.Error(), "pending approval") {
@@ -80,11 +76,7 @@ func TestEditFileUsesBrokerLikeShellWrite(t *testing.T) {
 	}
 
 	// A run-scoped ask keeps that token for ResumeEval.
-	if _, err := app.dispatchTool(ctx, bot, "write_file", map[string]any{
-		"path": "notes/b.txt", "content": "one",
-	}); err != nil {
-		t.Fatalf("write b %v", err)
-	}
+	plantWorkspaceFile(t, app, bot.ID, "notes/b.txt", "one")
 	runCtx := withRunID(ctx, "run-edit")
 	bArgs := map[string]any{"path": "notes/b.txt", "old_string": "one", "new_string": "two"}
 	_, err = app.dispatchTool(runCtx, bot, "edit_file", bArgs)
@@ -115,7 +107,7 @@ func TestEditFileUsesBrokerLikeShellWrite(t *testing.T) {
 	if resumed.Verdict != permbroker.VerdictAllow {
 		t.Fatalf("resume %+v", resumed)
 	}
-	app.armShellOnce(bot.ID, wait.PendingID, "edit_file:"+bArgs["path"].(string), wait.Cwd)
+	app.armShellOnce(bot.ID, wait.PendingID, fileOnceKey("edit_file", bArgs), wait.Cwd)
 	out, err = app.execTool(withShellOnceID(runCtx, wait.PendingID), bot, "edit_file", bArgs)
 	if err != nil || !strings.Contains(out, `"replacements":1`) {
 		t.Fatalf("resumed edit %v %s", err, out)

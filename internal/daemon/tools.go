@@ -514,11 +514,11 @@ func (a *App) dispatchTool(ctx context.Context, bot store.Bot, name string, args
 	case "read_file":
 		return a.toolReadFile(bot.ID, args)
 	case "write_file":
-		return a.toolWriteFile(bot.ID, args)
+		return a.toolWriteFile(ctx, bot, args)
 	case "edit_file":
 		return a.toolEditFile(ctx, bot, args)
 	case "delete_file":
-		return a.toolDeleteFile(bot.ID, args)
+		return a.toolDeleteFile(ctx, bot, args)
 	case "create_pr":
 		return a.toolCreatePR(ctx, bot, args)
 	case "pr_status":

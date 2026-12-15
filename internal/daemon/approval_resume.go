@@ -970,10 +970,11 @@ func (a *App) resumeApproved(ck checkpoint) {
 	a.noteBotDescription(bot.ID, bot.Description)
 	cmd := shellCommandOf(ck.ToolArgs)
 	var raw []byte
-	if ck.ToolName == "edit_file" {
-		raw, err = editToolInput(ck.ToolArgs)
-		cmd = editOnceKey(ck.ToolArgs)
-	} else {
+	switch ck.ToolName {
+	case "edit_file", "write_file", "delete_file":
+		raw, err = fileToolInput(ck.ToolName, ck.ToolArgs)
+		cmd = fileOnceKey(ck.ToolName, ck.ToolArgs)
+	default:
 		raw, err = json.Marshal(map[string]string{"command": cmd})
 	}
 	if err != nil {

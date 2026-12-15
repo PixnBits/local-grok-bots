@@ -125,8 +125,8 @@ func (e *Engine) raiseToCurrent(req Request, in inspected) inspected {
 }
 
 func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
-	if strings.EqualFold(strings.TrimSpace(req.ToolName), "edit_file") {
-		return inspectEditFile(ctx, req, snap)
+	if nativeFileTool(req.ToolName) {
+		return inspectNativeFile(ctx, req, snap)
 	}
 	in := inspected{Literal: true, AdvisorySource: "table"}
 	ws, repos := snap.ws, snap.repos
@@ -321,14 +321,28 @@ func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 	return in
 }
 
-// inspectEditFile classifies edit_file as a shell write of its path.
-// The hash is the edit payload, so a printf rule does not cover the edit.
-func inspectEditFile(ctx context.Context, req Request, snap evalSnap) inspected {
+func nativeFileTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "edit_file", "write_file", "delete_file":
+		return true
+	default:
+		return false
+	}
+}
+
+// inspectNativeFile classifies edit_file and write_file as a shell write of
+// the path, and delete_file as rm of the path. The hash is the tool payload,
+// so a printf or rm rule does not cover the call.
+func inspectNativeFile(ctx context.Context, req Request, snap evalSnap) inspected {
 	path := ""
 	if paths := toolPaths(req.ToolInput); len(paths) > 0 {
 		path = paths[0]
 	}
-	raw, err := json.Marshal(map[string]string{"command": shellWriteCommand(path)})
+	cmd := shellWriteCommand(path)
+	if strings.EqualFold(strings.TrimSpace(req.ToolName), "delete_file") {
+		cmd = shellRmCommand(path)
+	}
+	raw, err := json.Marshal(map[string]string{"command": cmd})
 	if err != nil {
 		raw = []byte(`{"command":""}`)
 	}
@@ -347,9 +361,13 @@ func inspectEditFile(ctx context.Context, req Request, snap evalSnap) inspected 
 	return in
 }
 
-// shellWriteCommand is the shell write edit_file is classified as.
+// shellWriteCommand is the shell write edit_file and write_file are classified as.
 func shellWriteCommand(path string) string {
 	return "printf x > " + shellSingleQuote(path)
+}
+
+func shellRmCommand(path string) string {
+	return "rm -- " + shellSingleQuote(path)
 }
 
 func shellSingleQuote(s string) string {

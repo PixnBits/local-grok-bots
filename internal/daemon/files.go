@@ -34,8 +34,8 @@ func (a *App) toolReadFile(botID string, args map[string]any) (string, error) {
 	return s, nil
 }
 
-func (a *App) toolWriteFile(botID string, args map[string]any) (string, error) {
-	root, err := a.shellWorkspace(botID)
+func (a *App) toolWriteFile(ctx context.Context, bot store.Bot, args map[string]any) (string, error) {
+	root, err := a.shellWorkspace(bot.ID)
 	if err != nil {
 		return "", err
 	}
@@ -43,8 +43,11 @@ func (a *App) toolWriteFile(botID string, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := a.gateFileWrite(ctx, bot, "write_file", args); err != nil {
+		return "", err
+	}
 	if err := sandbox.CheckWrite(root, filepath.Join(root, rel)); err != nil {
-		a.log(botID, "sandbox_block", map[string]any{"path": rel, "detail": err.Error()})
+		a.log(bot.ID, "sandbox_block", map[string]any{"path": rel, "detail": err.Error()})
 		return "", err
 	}
 	content := strArg(args, "content")
@@ -60,6 +63,26 @@ func (a *App) toolWriteFile(botID string, args map[string]any) (string, error) {
 	return `{"ok":true}`, nil
 }
 
+func fileOnceKey(tool string, args map[string]any) string {
+	return tool + ":" + strArg(args, "path")
+}
+
+func fileToolInput(tool string, args map[string]any) ([]byte, error) {
+	switch tool {
+	case "edit_file":
+		return editToolInput(args)
+	case "write_file":
+		return json.Marshal(map[string]any{
+			"path":    strArg(args, "path"),
+			"content": strArg(args, "content"),
+		})
+	case "delete_file":
+		return json.Marshal(map[string]any{"path": strArg(args, "path")})
+	default:
+		return nil, errors.New("file tool")
+	}
+}
+
 func editToolInput(args map[string]any) ([]byte, error) {
 	body := map[string]any{
 		"path":       strArg(args, "path"),
@@ -72,10 +95,6 @@ func editToolInput(args map[string]any) ([]byte, error) {
 	return json.Marshal(body)
 }
 
-func editOnceKey(args map[string]any) string {
-	return "edit_file:" + strArg(args, "path")
-}
-
 func (a *App) toolEditFile(ctx context.Context, bot store.Bot, args map[string]any) (string, error) {
 	root, err := a.shellWorkspace(bot.ID)
 	if err != nil {
@@ -85,7 +104,7 @@ func (a *App) toolEditFile(ctx context.Context, bot store.Bot, args map[string]a
 	if err != nil {
 		return "", err
 	}
-	if err := a.gateEditFile(ctx, bot, args); err != nil {
+	if err := a.gateFileWrite(ctx, bot, "edit_file", args); err != nil {
 		return "", err
 	}
 	if err := sandbox.CheckWrite(root, filepath.Join(root, rel)); err != nil {
@@ -125,8 +144,8 @@ func (a *App) toolEditFile(ctx context.Context, bot store.Bot, args map[string]a
 	return fmt.Sprintf(`{"ok":true,"replacements":%d}`, n), nil
 }
 
-func (a *App) toolDeleteFile(botID string, args map[string]any) (string, error) {
-	root, err := a.shellWorkspace(botID)
+func (a *App) toolDeleteFile(ctx context.Context, bot store.Bot, args map[string]any) (string, error) {
+	root, err := a.shellWorkspace(bot.ID)
 	if err != nil {
 		return "", err
 	}
@@ -134,8 +153,11 @@ func (a *App) toolDeleteFile(botID string, args map[string]any) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	if err := a.gateFileWrite(ctx, bot, "delete_file", args); err != nil {
+		return "", err
+	}
 	if err := sandbox.CheckWrite(root, filepath.Join(root, rel)); err != nil {
-		a.log(botID, "sandbox_block", map[string]any{"path": rel, "detail": err.Error()})
+		a.log(bot.ID, "sandbox_block", map[string]any{"path": rel, "detail": err.Error()})
 		return "", err
 	}
 	if err := clisession.RemoveRegularInDir(root, rel); err != nil {
