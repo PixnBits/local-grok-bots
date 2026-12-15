@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"os/exec"
 	"reflect"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/PixnBits/local-grok-bots/internal/model"
+	"github.com/PixnBits/local-grok-bots/internal/permbroker"
 	"github.com/PixnBits/local-grok-bots/internal/policy"
 	"github.com/PixnBits/local-grok-bots/internal/store"
 )
@@ -130,5 +133,89 @@ func TestQueuedSiblingAsksSurviveRestart(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("ask ran %d times in %v", n, shellOKCommands(t, app2, bot.ID))
+	}
+}
+
+// TestQueuedSiblingRestoreWithoutSandbox covers shouldRestore for queued
+// siblings without a uid-0 /usr/bin or a jail. A dropped-sibling mutant
+// of queuedPeerWaiting fails this.
+func TestQueuedSiblingRestoreWithoutSandbox(t *testing.T) {
+	app := newApp(t, "", fakeModel{fn: func(model.ChatRequest) (model.ChatResponse, error) {
+		return model.ChatResponse{Content: "idle"}, nil
+	}})
+	app.editPol(func(p *policy.Policy) { p.Broker = "hook" })
+	bot, err := app.st.CreateBot("Queue", "help", nil, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := app.st.InsertRunningRun(bot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := app.botWorkspace(bot.ID)
+	app.broker.SetBotContext(bot.ID, ws, nil)
+	ctx := context.Background()
+	ids := make([]string, 2)
+	for i, cmd := range []string{"echo QUEUED_SIB_A", "echo QUEUED_SIB_B"} {
+		raw, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := app.broker.Evaluate(ctx, permbroker.Request{
+			BotID: bot.ID, SessionID: "shell:" + bot.ID, RunID: run.ID, TaskID: "task",
+			Cwd: ws, Workspace: ws, ToolName: "run_shell", ToolInput: raw,
+			Origin: permbroker.OriginNative,
+		})
+		if d.PendingID == "" {
+			t.Fatalf("%s %+v", cmd, d)
+		}
+		ids[i] = d.PendingID
+		snap, ok := app.broker.SnapshotPending(d.PendingID)
+		if !ok {
+			t.Fatalf("snapshot %s", d.PendingID)
+		}
+		ck := checkpoint{
+			V: 1, BotID: bot.ID, RunID: run.ID, TaskID: "task", SessionID: "shell:" + bot.ID,
+			PendingID: d.PendingID, ToolName: "run_shell",
+			ToolArgs: map[string]any{"command": cmd}, Cwd: ws, State: ckOpen, Queued: true,
+			Messages: []model.Message{{Role: "user", Content: "go"}},
+			Origin:   permbroker.OriginNative, Pending: snap,
+		}
+		if err := app.writeCheckpoint(ck); err != nil {
+			t.Fatal(err)
+		}
+		app.broker.ReleasePending(d.PendingID)
+	}
+	okRun, err := app.st.SuspendRun(run.ID, ids[0], 1, 0)
+	if err != nil || !okRun {
+		t.Fatalf("suspend %v %v", okRun, err)
+	}
+	for i, id := range ids {
+		ck, kind := app.readCheckpoint(id)
+		if kind != "" {
+			t.Fatalf("read %s %s", id, kind)
+		}
+		ok, why := app.shouldRestore(ck)
+		if !ok {
+			t.Fatalf("sibling %d restore %v %s", i, ok, why)
+		}
+	}
+	app.loadApprovalCheckpoints()
+	got := map[string]bool{}
+	for _, p := range app.broker.ListPending() {
+		got[p.ID] = true
+	}
+	for i, id := range ids {
+		if !got[id] {
+			t.Fatalf("missing sibling %d %s in %+v", i, id, app.broker.ListPending())
+		}
+		ck, kind := app.readCheckpoint(id)
+		if kind != "" || ck.State != ckOpen || !ck.Queued {
+			t.Fatalf("after load %s %s %+v", id, kind, ck)
+		}
+	}
+	st, err := app.st.GetRun(run.ID)
+	if err != nil || st.Status != "waiting" {
+		t.Fatalf("run after restore %+v %v", st, err)
 	}
 }

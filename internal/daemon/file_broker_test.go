@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/PixnBits/local-grok-bots/internal/model"
 	"github.com/PixnBits/local-grok-bots/internal/permbroker"
 	"github.com/PixnBits/local-grok-bots/internal/policy"
 )
@@ -269,4 +271,147 @@ func TestDeleteFileUsesBrokerLikeShellRm(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(ws, "notes", "b.txt")); !os.IsNotExist(statErr) {
 		t.Fatalf("b.txt still present: %v", statErr)
 	}
+}
+
+// TestFileToolSavedCallRunsOnce fails if an approved native file card runs
+// more than once, or if a different path runs on that same resume.
+func TestFileToolSavedCallRunsOnce(t *testing.T) {
+	cases := []struct {
+		name  string
+		tool  string
+		plant map[string]string
+		args  map[string]any
+		other map[string]any
+		check func(t *testing.T, ws string)
+	}{
+		{
+			name:  "edit_file",
+			tool:  "edit_file",
+			plant: map[string]string{"notes/a.txt": "one", "notes/b.txt": "keep"},
+			args:  map[string]any{"path": "notes/a.txt", "old_string": "one", "new_string": "two"},
+			other: map[string]any{"path": "notes/b.txt", "old_string": "keep", "new_string": "pwn"},
+			check: func(t *testing.T, ws string) {
+				t.Helper()
+				waitFileContent(t, filepath.Join(ws, "notes", "a.txt"), "two")
+				got, err := os.ReadFile(filepath.Join(ws, "notes", "b.txt"))
+				if err != nil || string(got) != "keep" {
+					t.Fatalf("other path %q %v", got, err)
+				}
+			},
+		},
+		{
+			name:  "write_file",
+			tool:  "write_file",
+			plant: map[string]string{"notes/b.txt": "keep"},
+			args:  map[string]any{"path": "notes/a.txt", "content": "one"},
+			other: map[string]any{"path": "notes/b.txt", "content": "pwn"},
+			check: func(t *testing.T, ws string) {
+				t.Helper()
+				waitFileContent(t, filepath.Join(ws, "notes", "a.txt"), "one")
+				got, err := os.ReadFile(filepath.Join(ws, "notes", "b.txt"))
+				if err != nil || string(got) != "keep" {
+					t.Fatalf("other path %q %v", got, err)
+				}
+			},
+		},
+		{
+			name:  "delete_file",
+			tool:  "delete_file",
+			plant: map[string]string{"notes/a.txt": "one", "notes/b.txt": "keep"},
+			args:  map[string]any{"path": "notes/a.txt"},
+			other: map[string]any{"path": "notes/b.txt"},
+			check: func(t *testing.T, ws string) {
+				t.Helper()
+				waitFileGone(t, filepath.Join(ws, "notes", "a.txt"))
+				got, err := os.ReadFile(filepath.Join(ws, "notes", "b.txt"))
+				if err != nil || string(got) != "keep" {
+					t.Fatalf("other path %q %v", got, err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newApp(t, "", fakeModel{fn: func(model.ChatRequest) (model.ChatResponse, error) {
+				return model.ChatResponse{Content: "done"}, nil
+			}})
+			app.editPol(func(p *policy.Policy) { p.Broker = "hook" })
+			bot, err := app.st.CreateBot("Ada", "help", nil, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := app.botWorkspace(bot.ID)
+			for rel, body := range tc.plant {
+				plantWorkspaceFile(t, app, bot.ID, rel, body)
+			}
+			run, err := app.st.InsertRunningRun(bot.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := withRunID(context.Background(), run.ID)
+			_, err = app.dispatchTool(ctx, bot, tc.tool, tc.args)
+			wait, ok := err.(*approvalWaitError)
+			if !ok || wait.PendingID == "" {
+				t.Fatalf("ask %v", err)
+			}
+			msgs := []model.Message{{Role: "user", Content: "go"}}
+			if err := app.suspendForApproval(bot, run.ID, msgs, tc.tool, tc.args, "call-1", wait); err != nil {
+				t.Fatal(err)
+			}
+			ck, kind := app.readCheckpoint(wait.PendingID)
+			if kind != "" || ck.State != ckOpen || ck.ToolName != tc.tool {
+				t.Fatalf("checkpoint %s %+v", kind, ck)
+			}
+			if err := app.broker.Decide(wait.PendingID, "approve", permbroker.ScopeOnce); err != nil {
+				t.Fatal(err)
+			}
+			app.afterBrokerDecision(wait.PendingID, "approve", ck.Pending)
+			if _, err := app.execTool(withShellOnceID(ctx, wait.PendingID), bot, tc.tool, tc.other); err == nil {
+				t.Fatal("different path ran on the resume")
+			}
+			tc.check(t, ws)
+			got, kind := app.readCheckpoint(wait.PendingID)
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) && (kind != "" || got.State != ckConsumed) {
+				time.Sleep(10 * time.Millisecond)
+				got, kind = app.readCheckpoint(wait.PendingID)
+			}
+			if kind != "" || got.State != ckConsumed {
+				t.Fatalf("checkpoint after resume %s %s", kind, got.State)
+			}
+			app.resumeApproved(ck)
+			tc.check(t, ws)
+			if _, err := app.execTool(withShellOnceID(ctx, wait.PendingID), bot, tc.tool, tc.other); err == nil {
+				t.Fatal("different path ran after the saved call")
+			}
+			tc.check(t, ws)
+		})
+	}
+}
+
+func waitFileContent(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var last []byte
+	var err error
+	for time.Now().Before(deadline) {
+		last, err = os.ReadFile(path)
+		if err == nil && string(last) == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("file %s got %q %v want %q", path, last, err, want)
+}
+
+func waitFileGone(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("still present %s", path)
 }

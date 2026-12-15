@@ -84,6 +84,10 @@ func assertNativeOnceReserved(t *testing.T, approveAll bool) {
 	if retry.Verdict == VerdictAllow {
 		t.Fatalf("retry took the token %+v", retry)
 	}
+	foreign := e.ResumeEval(ctx, req, "p_foreign")
+	if foreign.Verdict == VerdictAllow {
+		t.Fatalf("foreign pending id %+v", foreign)
+	}
 	resumed := e.ResumeEval(ctx, req, first.PendingID)
 	if resumed.Verdict != VerdictAllow || resumed.Actor != "human" {
 		t.Fatalf("resume %+v", resumed)
