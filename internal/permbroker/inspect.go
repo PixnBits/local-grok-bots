@@ -336,7 +336,7 @@ func nativeFileTool(name string) bool {
 func inspectNativeFile(ctx context.Context, req Request, snap evalSnap) inspected {
 	path := ""
 	if paths := toolPaths(req.ToolInput); len(paths) > 0 {
-		path = paths[0]
+		path = fileClassPath(paths[0])
 	}
 	cmd := shellWriteCommand(path)
 	if strings.EqualFold(strings.TrimSpace(req.ToolName), "delete_file") {
@@ -359,6 +359,23 @@ func inspectNativeFile(ctx context.Context, req Request, snap evalSnap) inspecte
 	in.Parts = nil
 	in.Operators = nil
 	return in
+}
+
+// fileClassPath is the jail path a native file tool writes. Relative
+// paths are under /work so the broker judges the workspace file, not a
+// path relative to the shell cwd.
+func fileClassPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return path
+	}
+	if path == "/work" || strings.HasPrefix(path, "/work/") {
+		return path
+	}
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return "/work/" + filepath.ToSlash(path)
 }
 
 // shellWriteCommand is the shell write edit_file and write_file are classified as.

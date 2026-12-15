@@ -12,6 +12,55 @@ import (
 	"github.com/PixnBits/local-grok-bots/internal/policy"
 )
 
+func TestEditFileHookPathIgnoresShellCwd(t *testing.T) {
+	app := newApp(t, "", nil)
+	app.editPol(func(p *policy.Policy) { p.Broker = "hook" })
+	bot, err := app.st.CreateBot("Ada", "help", nil, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := app.botWorkspace(bot.ID)
+	if err := os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "sub2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".git/hooks", filepath.Join(ws, "d")); err != nil {
+		t.Fatal(err)
+	}
+	app.shellCwdMu.Lock()
+	if app.shellCwd == nil {
+		app.shellCwd = map[string]string{}
+	}
+	app.shellCwd[bot.ID] = filepath.Join(ws, "sub2")
+	app.shellCwdMu.Unlock()
+	for _, ceil := range []permbroker.Level{permbroker.LevelLow, permbroker.LevelMedium, permbroker.LevelHigh} {
+		t.Run(string(ceil), func(t *testing.T) {
+			app.editPol(func(p *policy.Policy) {
+				p.Broker = "hook"
+				p.AllowCeilings = map[string]permbroker.Level{bot.ID: ceil}
+			})
+			ctx := context.Background()
+			_, err := app.dispatchTool(ctx, bot, "edit_file", map[string]any{
+				"path": "d/pre-commit", "old_string": "a", "new_string": "b",
+			})
+			if brokerWait(err) != "deny:hook path changes are never allowed" {
+				t.Fatalf("edit %v", err)
+			}
+			_, err = app.dispatchTool(ctx, bot, "write_file", map[string]any{
+				"path": "d/pre-commit", "content": "x",
+			})
+			if brokerWait(err) != "deny:hook path changes are never allowed" {
+				t.Fatalf("write %v", err)
+			}
+			if _, statErr := os.Stat(filepath.Join(ws, ".git", "hooks", "pre-commit")); !os.IsNotExist(statErr) {
+				t.Fatalf("hook was written: %v", statErr)
+			}
+		})
+	}
+}
+
 func plantWorkspaceFile(t *testing.T, app *App, botID, rel, content string) {
 	t.Helper()
 	path := filepath.Join(app.botWorkspace(botID), filepath.FromSlash(rel))

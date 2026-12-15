@@ -135,3 +135,73 @@ func assertSameFileVerdict(t *testing.T, shell, file Decision) {
 		t.Fatalf("reason shell %q file %q", shell.Reason, file.Reason)
 	}
 }
+
+func TestNativeFileHookPathIgnoresShellCwd(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "sub2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".git/hooks", filepath.Join(ws, "d")); err != nil {
+		t.Fatal(err)
+	}
+	cwd := filepath.Join(ws, "sub2")
+	for _, ceil := range []Level{LevelLow, LevelMedium, LevelHigh} {
+		t.Run(string(ceil)+"/edit_file", func(t *testing.T) {
+			d := nativeFileVerdictAt(t, ws, cwd, ceil, "edit_file", map[string]string{
+				"path": "d/pre-commit", "old_string": "a", "new_string": "b",
+			})
+			if d.Verdict != VerdictDeny || d.PendingID != "" || d.Actor != neverAllowActor || d.Reason != neverAllowHook {
+				t.Fatalf("edit %+v", d)
+			}
+		})
+		t.Run(string(ceil)+"/write_file", func(t *testing.T) {
+			d := nativeFileVerdictAt(t, ws, cwd, ceil, "write_file", map[string]string{
+				"path": "d/pre-commit", "content": "x",
+			})
+			if d.Verdict != VerdictDeny || d.PendingID != "" || d.Actor != neverAllowActor || d.Reason != neverAllowHook {
+				t.Fatalf("write %+v", d)
+			}
+		})
+		t.Run(string(ceil)+"/delete_file", func(t *testing.T) {
+			d := nativeFileVerdictAt(t, ws, cwd, ceil, "delete_file", map[string]string{
+				"path": "d/pre-commit",
+			})
+			shell := shellRmVerdictAt(t, ws, cwd, ceil, "/work/d/pre-commit")
+			assertSameFileVerdict(t, shell, d)
+			if d.Verdict == VerdictAllow {
+				t.Fatalf("delete allowed %+v", d)
+			}
+		})
+	}
+}
+
+func nativeFileVerdictAt(t *testing.T, ws, cwd string, ceil Level, tool string, body map[string]string) Decision {
+	t.Helper()
+	e := testEngine(t)
+	e.SetAllowCeilings("hook", map[string]Level{ceilingBot: ceil})
+	e.SetBotContext(ceilingBot, ws, nil)
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e.Evaluate(context.Background(), Request{
+		BotID: ceilingBot, SessionID: "sess", RunID: "run", TaskID: "task",
+		Cwd: cwd, Workspace: ws, ToolName: tool, ToolInput: raw,
+		Origin: OriginNative,
+	})
+}
+
+func shellRmVerdictAt(t *testing.T, ws, cwd string, ceil Level, path string) Decision {
+	t.Helper()
+	e := testEngine(t)
+	e.SetAllowCeilings("hook", map[string]Level{ceilingBot: ceil})
+	e.SetBotContext(ceilingBot, ws, nil)
+	cmd := "rm -- " + "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	req := bashReq(ceilingBot, "sess", "task", cwd, cmd)
+	req.Workspace = ws
+	req.Origin = OriginNative
+	return e.Evaluate(context.Background(), req)
+}
