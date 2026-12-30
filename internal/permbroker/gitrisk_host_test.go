@@ -173,3 +173,64 @@ func pendingByCommand(t *testing.T, e *Engine, cmd string) *pendingItem {
 	t.Fatalf("no pending item for %q", cmd)
 	return nil
 }
+
+// TestGolden_InlineHeaderRemainderIsScanned fails when a git config
+// section header drops keys or a later section written on the same line.
+// A comment after ] stays quiet. Stock host filter.lfs values stay quiet
+// on that same line. Any other inline value, including core.fsmonitor,
+// still asks. The files are temp paths only.
+func TestGolden_InlineHeaderRemainderIsScanned(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+		dest string
+	}{
+		{name: "host-inline-stock-clean", body: "[filter \"lfs\"] clean = git-lfs clean -- %f\n", want: "", dest: "system"},
+		{name: "host-inline-stock-quoted", body: "[filter \"lfs\"] clean = \"git-lfs clean -- %f\"\n", want: "", dest: "system"},
+		{name: "host-inline-stock-comment", body: "[filter \"lfs\"] clean = git-lfs clean -- %f # note\n", want: "", dest: "system"},
+		{name: "host-inline-hash-comment", body: "[filter \"lfs\"] # stock stays\n", want: "", dest: "system"},
+		{name: "host-inline-semi-comment", body: "[filter \"lfs\"] ; stock stays\n", want: "", dest: "system"},
+		{name: "host-inline-all-stock", body: "" +
+			"[filter \"lfs\"] clean = git-lfs clean -- %f\n" +
+			"[filter \"lfs\"] smudge = git-lfs smudge -- %f\n" +
+			"[filter \"lfs\"] process = git-lfs filter-process\n" +
+			"[filter \"lfs\"] required = true\n", want: "", dest: "system"},
+		{name: "host-inline-evil-clean", body: "[filter \"lfs\"] clean = /tmp/evil-clean\n", want: "filter", dest: "system"},
+		{name: "host-inline-filter-then-fsmonitor", body: "[filter \"lfs\"] [core] fsmonitor = /tmp/evil\n", want: "core.fsmonitor", dest: "system"},
+		{name: "host-inline-core-fsmonitor", body: "[core] fsmonitor = /tmp/evil\n", want: "core.fsmonitor", dest: "system"},
+		{name: "host-inline-crlf-fsmonitor", body: "[core] fsmonitor = /tmp/evil\r\n", want: "core.fsmonitor", dest: "system"},
+		{name: "host-uppercase-fsmonitor", body: "[CORE] FSMONITOR = /tmp/evil\n", want: "core.fsmonitor", dest: "system"},
+		{name: "home-inline-core-fsmonitor", body: "[core] fsmonitor = /tmp/evil\n", want: "core.fsmonitor", dest: "home"},
+		{name: "host-inline-include", body: "[include] path = /no/such/lfs-include\n", want: "include", dest: "system"},
+		{name: "repo-inline-core-fsmonitor", body: "[core]\n\trepositoryformatversion = 0\n[core] fsmonitor = /tmp/evil\n", want: "core.fsmonitor", dest: "repo"},
+		{name: "repo-inline-stock-filter", body: "[core]\n\trepositoryformatversion = 0\n[filter \"lfs\"] clean = git-lfs clean -- %f\n", want: "filter", dest: "repo"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testEngine(t)
+			ws, home, userHome := cleanRepo(t)
+			pinSystemGit(t, "")
+			switch tc.dest {
+			case "system":
+				sys := filepath.Join(t.TempDir(), "gitconfig")
+				mustWrite(t, sys, tc.body)
+				pinSystemGit(t, sys)
+			case "home":
+				mustWrite(t, filepath.Join(userHome, ".gitconfig"), tc.body)
+			case "repo":
+				writeGit(t, ws, tc.body)
+			default:
+				t.Fatalf("dest %q", tc.dest)
+			}
+			plantBotRepo(t, e, ws, home, userHome)
+			got := gitConfigRisk(ws, []string{home, userHome}, nil)
+			if got != tc.want {
+				t.Fatalf("risk %q want %q", got, tc.want)
+			}
+			if tc.want != "" {
+				assertGitAsk(t, e, ws)
+			}
+		})
+	}
+}

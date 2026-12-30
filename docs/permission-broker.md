@@ -441,7 +441,9 @@ git-lfs on the system git config and on each home's `.gitconfig` and
 `~/.config/git/config` is not one of those asks when `filter.lfs.clean`
 is `git-lfs clean -- %f`, `filter.lfs.smudge` is `git-lfs smudge -- %f`,
 `filter.lfs.process` is `git-lfs filter-process`, and
-`filter.lfs.required` is `true`. Any other filter value, any other
+`filter.lfs.required` is `true`. A key or a later section on the same
+line as the header is scanned too; a `#` or `;` comment after `]` is
+not a key. Any other filter value, any other
 filter name, a repo config, `config.worktree`, and an attribute file
 still ask. The other keys in that list still ask in a host file. Attribute
 files ask when `diff`, `merge`, or `filter` is set to a driver name. A

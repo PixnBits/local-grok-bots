@@ -18,9 +18,12 @@ const (
 type resumeBind struct {
 	BotID     string
 	SessionID string
+	RunID     string
 	Tool      string
 	Hash      string
 	Cwd       string
+	Level     Level
+	GitState  string
 	Expires   time.Time
 }
 
@@ -49,6 +52,7 @@ type PendingSnapshot struct {
 	TaskText   string    `json:"task_text,omitempty"`
 	CritReason string    `json:"crit_reason,omitempty"`
 	GitReason  string    `json:"git_reason,omitempty"`
+	GitState   string    `json:"git_state,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	Ruleset    int       `json:"ruleset"`
 	Classifier string    `json:"classifier,omitempty"`
@@ -79,6 +83,7 @@ func snapshotItem(item *pendingItem) PendingSnapshot {
 		Operators: append([]string(nil), item.Operators...),
 		Advisory:  item.Advisory, AdvSource: item.AdvSource, AdvChecked: item.AdvChecked,
 		TaskText: item.TaskText, CritReason: item.CritReason, GitReason: item.GitReason,
+		GitState:  item.GitState,
 		CreatedAt: item.CreatedAt, Ruleset: item.Ruleset, Classifier: item.Classifier,
 		Origin: item.Origin,
 	}
@@ -110,6 +115,7 @@ func (e *Engine) RestorePending(s PendingSnapshot) error {
 		Operators: append([]string(nil), s.Operators...),
 		Advisory:  s.Advisory, AdvSource: s.AdvSource, AdvChecked: s.AdvChecked,
 		TaskText: s.TaskText, CritReason: s.CritReason, GitReason: s.GitReason,
+		GitState:  s.GitState,
 		CreatedAt: s.CreatedAt, Ruleset: s.Ruleset, Classifier: s.Classifier,
 		Origin: s.Origin,
 	}
@@ -200,8 +206,9 @@ func (e *Engine) keepResumeBind(item *pendingItem) {
 		e.binds = map[string]resumeBind{}
 	}
 	e.binds[item.ID] = resumeBind{
-		BotID: item.BotID, SessionID: item.SessionID, Tool: item.Tool,
-		Hash: item.InputHash, Cwd: item.Cwd, Expires: e.now().Add(e.approvalTTL()),
+		BotID: item.BotID, SessionID: item.SessionID, RunID: item.RunID, Tool: item.Tool,
+		Hash: item.InputHash, Cwd: item.Cwd, Level: item.Level, GitState: item.GitState,
+		Expires: e.now().Add(e.approvalTTL()),
 	}
 }
 
@@ -223,6 +230,14 @@ func (e *Engine) consumeBind(req Request, in inspected) bool {
 		return false
 	}
 	if b.Hash != in.Hash || canonCwd(b.Cwd) != canonCwd(req.Cwd) {
+		return false
+	}
+	if b.RunID != req.RunID {
+		return false
+	}
+	// The digest is the git state inspected at ask time. A later config
+	// edit, or a level that has risen, does not keep the approval.
+	if b.GitState != in.GitState || Rank(in.Level) > Rank(b.Level) {
 		return false
 	}
 	return true

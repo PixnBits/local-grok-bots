@@ -188,6 +188,13 @@ func hooksDigest(ws string) string {
 	if !ok {
 		return "absent"
 	}
+	return hooksDigestDir(dir)
+}
+
+func hooksDigestDir(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return "absent"
+	}
 	hooks := filepath.Join(dir, "hooks")
 	entries, err := os.ReadDir(hooks)
 	if err != nil {
@@ -244,6 +251,106 @@ func modeTag(info os.FileInfo) string {
 		kind = "f"
 	}
 	return fmt.Sprintf("%s%o", kind, m.Perm())
+}
+
+// gitStateDigest covers the baseline blob plus the other git files and
+// environment the risk scan reads. The text is stable when those inputs
+// are unchanged. It is computed before the engine lock.
+func gitStateDigest(ws string, homes, env, extra []string) string {
+	var b strings.Builder
+	b.Write(gitBaselineBlob(ws, homes))
+	b.WriteString("--scanned--\n")
+	ws = strings.TrimSpace(ws)
+	if ws != "" {
+		if dir, ok := gitDir(ws); ok {
+			writeFilePiece(&b, "ws-config.worktree", filepath.Join(dir, "config.worktree"))
+		} else {
+			writePiece(&b, "ws-config.worktree", nil, false)
+		}
+	} else {
+		writePiece(&b, "ws-config.worktree", nil, false)
+	}
+	for _, dir := range uniqueCleanPaths(extra) {
+		writeExtraGitState(&b, dir)
+	}
+	writeGitEnvState(&b, env)
+	sum := sha256.Sum256([]byte(b.String()))
+	return fmt.Sprintf("%x", sum[:])
+}
+
+func writeFilePiece(b *strings.Builder, name, path string) {
+	data, ok := readBaselineFile(path)
+	writePiece(b, name, data, ok)
+}
+
+func writeExtraGitState(b *strings.Builder, dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	dir = filepath.Clean(dir)
+	fmt.Fprintf(b, "extra %s\n", dir)
+	writeFilePiece(b, "extra-config "+dir, gitConfigPath(dir))
+	if gd, ok := gitDir(dir); ok {
+		writeFilePiece(b, "extra-info "+dir, filepath.Join(gd, "info", "attributes"))
+		writeFilePiece(b, "extra-worktree "+dir, filepath.Join(gd, "config.worktree"))
+		fmt.Fprintf(b, "extra-hooks %s %s\n", dir, hooksDigestDir(gd))
+		return
+	}
+	if dirLooksLikeGit(dir) {
+		writeFilePiece(b, "extra-gitdir-config "+dir, filepath.Join(dir, "config"))
+		fmt.Fprintf(b, "extra-hooks %s %s\n", dir, hooksDigestDir(dir))
+	}
+}
+
+func uniqueCleanPaths(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range in {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		p = filepath.Clean(p)
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func writeGitEnvState(b *strings.Builder, env []string) {
+	vals := map[string]string{}
+	var loc []string
+	seen := map[string]bool{}
+	for _, e := range env {
+		k, v, ok := strings.Cut(e, "=")
+		if !ok || !gitLocationName(k) {
+			continue
+		}
+		vals[k] = v
+		if !seen[k] {
+			seen[k] = true
+			loc = append(loc, k)
+		}
+	}
+	sort.Strings(loc)
+	for _, k := range loc {
+		fmt.Fprintf(b, "env %s=%s\n", k, vals[k])
+	}
+	for _, name := range []string{"GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"} {
+		p := strings.TrimSpace(vals[name])
+		if p == "" {
+			continue
+		}
+		writeFilePiece(b, "env-file "+name, p)
+	}
+	if dir := strings.TrimSpace(vals["GIT_DIR"]); dir != "" {
+		writeFilePiece(b, "env-gitdir-config", filepath.Join(dir, "config"))
+	}
 }
 
 func loadGitBaseline(path string) (map[string][]byte, bool) {

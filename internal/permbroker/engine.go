@@ -159,6 +159,7 @@ type pendingItem struct {
 	TaskText   string
 	CritReason string
 	GitReason  string
+	GitState   string
 	Literal    bool
 	CreatedAt  time.Time
 	Ruleset    int
@@ -1865,6 +1866,7 @@ func (e *Engine) ask(req Request, in inspected) Decision {
 		TaskText:   e.userText[req.BotID],
 		CritReason: in.CriticalReason,
 		GitReason:  in.GitReason,
+		GitState:   in.GitState,
 		Literal:    in.Literal,
 		CreatedAt:  e.now(),
 		Ruleset:    e.rules.Version,
@@ -2623,19 +2625,22 @@ func scopeMatches(rule *Rule, bot string) bool {
 }
 
 type inspected struct {
-	Eligible        bool
-	Compound        bool
-	HardAsk         bool
-	Literal         bool
-	Argv            []string
-	Raw             string
-	Hash            string
-	Level           Level
-	Parts           []Part
-	Operators       []string
-	ClassNote       string
-	GitRisk         string
-	GitReason       string
+	Eligible  bool
+	Compound  bool
+	HardAsk   bool
+	Literal   bool
+	Argv      []string
+	Raw       string
+	Hash      string
+	Level     Level
+	Parts     []Part
+	Operators []string
+	ClassNote string
+	GitRisk   string
+	GitReason string
+	// GitState is a digest of the git config the scan read. Resume
+	// compares it with the digest stored on the approval.
+	GitState        string
 	RaisedHigh      bool
 	Advisory        string
 	AdvisorySource  string

@@ -575,31 +575,10 @@ func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []s
 	sub := ""
 	var includes []string
 	includeKind := "include"
-	for _, line := range strings.Split(string(b), "\n") {
-		trim := strings.TrimSpace(line)
-		if trim == "" || strings.HasPrefix(trim, "#") || strings.HasPrefix(trim, ";") {
-			continue
-		}
-		if strings.HasPrefix(trim, "[") {
-			section, sub = sectionParts(trim)
-			// A host [filter "lfs"] is read key by key so the stock git-lfs
-			// values can be skipped. Every other filter section still asks
-			// before its keys, including a repo-local [filter "lfs"].
-			if section == "filter" && !(host && sub == "lfs") {
-				return "filter"
-			}
-			if section == "includeif" {
-				includeKind = "includeIf"
-			}
-			continue
-		}
-		key, val, ok := splitKV(trim)
-		if !ok {
-			continue
-		}
+	applyKey := func(key, val string) string {
 		if why := riskyConfig(section, sub, key, val); why != "" {
 			if host && stockHostLFS(section, sub, key, val) {
-				continue
+				return ""
 			}
 			if why == "core.attributesFile" {
 				if awhy := scanAttrPath(resolveInclude(val, dir, homes)); awhy != "" {
@@ -610,6 +589,62 @@ func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []s
 		}
 		if key == "path" && (section == "include" || section == "includeif") {
 			includes = append(includes, val)
+		}
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		rest := strings.TrimSpace(line)
+		if rest == "" || strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, ";") {
+			continue
+		}
+		if !strings.HasPrefix(rest, "[") {
+			key, val, ok := splitKV(rest)
+			if !ok {
+				continue
+			}
+			if why := applyKey(key, val); why != "" {
+				return why
+			}
+			continue
+		}
+		for rest != "" {
+			if strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, ";") {
+				break
+			}
+			if strings.HasPrefix(rest, "[") {
+				if strings.IndexByte(rest, ']') < 0 {
+					return "config"
+				}
+				section, sub = sectionParts(rest)
+				// A host [filter "lfs"] is read key by key so the stock git-lfs
+				// values can be skipped. Every other filter section still asks
+				// before its keys, including a repo-local [filter "lfs"].
+				// Keys and further headers on this same line are not skipped.
+				if section == "filter" && !(host && sub == "lfs") {
+					return "filter"
+				}
+				if section == "includeif" {
+					includeKind = "includeIf"
+				}
+				rest = strings.TrimSpace(afterSectionHeader(rest))
+				continue
+			}
+			key, val, bad := parseConfigAssignment(rest)
+			if bad {
+				if key != "" {
+					if why := riskyConfig(section, sub, key, "true"); why != "" && !(host && stockHostLFS(section, sub, key, "true")) {
+						return why
+					}
+				}
+				return "config"
+			}
+			if key == "" {
+				break
+			}
+			if why := applyKey(key, val); why != "" {
+				return why
+			}
+			break
 		}
 	}
 	for _, p := range includes {
@@ -622,6 +657,62 @@ func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []s
 		return includeKind
 	}
 	return ""
+}
+
+func afterSectionHeader(line string) string {
+	end := strings.IndexByte(line, ']')
+	if end < 0 || end+1 >= len(line) {
+		return ""
+	}
+	return line[end+1:]
+}
+
+// parseConfigAssignment reads one git key from the start of a line or from
+// the text after a section header. A bare key is boolean true. # and ;
+// outside double quotes start a comment. A second token without "=" is
+// rejected by git, so it is reported as bad instead of skipped.
+func parseConfigAssignment(rest string) (key, val string, bad bool) {
+	rest = strings.TrimSpace(rest)
+	if rest == "" || strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, ";") {
+		return "", "", false
+	}
+	i := 0
+	for i < len(rest) && configKeyByte(rest[i]) {
+		i++
+	}
+	if i == 0 {
+		return "", "", true
+	}
+	key = strings.ToLower(rest[:i])
+	tail := strings.TrimSpace(rest[i:])
+	if tail == "" || strings.HasPrefix(tail, "#") || strings.HasPrefix(tail, ";") {
+		return key, "true", false
+	}
+	if tail[0] != '=' {
+		return key, "", true
+	}
+	raw := cutConfigComment(strings.TrimSpace(tail[1:]))
+	val = strings.Trim(strings.TrimSpace(raw), `"'`)
+	return key, val, false
+}
+
+func configKeyByte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+}
+
+func cutConfigComment(s string) string {
+	inQuote := false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			inQuote = !inQuote
+		case '#', ';':
+			if !inQuote {
+				return s[:i]
+			}
+		}
+	}
+	return s
 }
 
 func sectionParts(line string) (name, sub string) {
