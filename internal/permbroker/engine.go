@@ -304,7 +304,7 @@ type Engine struct {
 	dead   map[string]struct{}
 	// staged hides a native ask until its checkpoint is durable.
 	staged map[string]struct{}
-	// binds are one-shot critical approvals keyed by pending id.
+	// binds are one-shot critical and git-risk approvals keyed by pending id.
 	// takeToken does not accept them. Only ResumeEval can consume one.
 	binds  map[string]resumeBind
 	tokens []token
@@ -2138,9 +2138,12 @@ func (e *Engine) Decide(id, decision, scope string) error {
 			if item.Sticky {
 				break
 			}
-			// A native critical approval is bound to this pending id.
-			// It is not a once-token. takeToken still refuses critical.
-			if item.Origin == OriginNative && item.Level == LevelCritical {
+			// A native critical approval, and a native git-risk approval, are
+			// bound to this pending id. GitReason is the stored git-risk
+			// sentence, including baseline drift. They are not once-tokens.
+			// takeToken still refuses critical and GitRisk, so a plain
+			// retry cannot consume the approval.
+			if item.Origin == OriginNative && (item.Level == LevelCritical || strings.TrimSpace(item.GitReason) != "") {
 				e.keepResumeBind(item)
 				break
 			}

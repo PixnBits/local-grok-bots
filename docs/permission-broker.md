@@ -436,7 +436,14 @@ scan finds any of the following. Config keys, in any subsection, are
 `uploadpack.packObjectsHook`, `protocol.allow` set to `always`, and
 `protocol.ext.allow` set to anything other than `never`. A
 `url.<base>.insteadOf` or `pushInsteadOf` whose value starts with
-`ext::` asks as well. `include` and `includeIf` still ask. Attribute
+`ext::` asks as well. `include` and `includeIf` still ask. Stock
+git-lfs on the system git config and on each home's `.gitconfig` and
+`~/.config/git/config` is not one of those asks when `filter.lfs.clean`
+is `git-lfs clean -- %f`, `filter.lfs.smudge` is `git-lfs smudge -- %f`,
+`filter.lfs.process` is `git-lfs filter-process`, and
+`filter.lfs.required` is `true`. Any other filter value, any other
+filter name, a repo config, `config.worktree`, and an attribute file
+still ask. The other keys in that list still ask in a host file. Attribute
 files ask when `diff`, `merge`, or `filter` is set to a driver name. A
 bare `diff`, `-diff`, or `binary` does not. The scan reads the repo
 config, `<git-dir>/config.worktree`, and include targets that resolve, every `.gitattributes` file in

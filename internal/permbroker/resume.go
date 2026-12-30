@@ -151,9 +151,9 @@ func (e *Engine) BuryPending(id string) {
 }
 
 // ResumeEval runs the normal pipeline for a suspended call.
-// A would-be ask does not open a new pending item. A critical bind is
-// consumed only here. A deny rule still wins, and takeToken still
-// refuses critical commands.
+// A would-be ask does not open a new pending item. A critical or
+// git-risk bind is consumed only here. A deny rule still wins, and
+// takeToken still refuses critical commands and git-risk commands.
 func (e *Engine) ResumeEval(ctx context.Context, req Request, pendingID string) Decision {
 	req.ResumeID = pendingID
 	return e.Evaluate(ctx, req)
@@ -206,7 +206,9 @@ func (e *Engine) keepResumeBind(item *pendingItem) {
 }
 
 func (e *Engine) consumeBind(req Request, in inspected) bool {
-	if req.ResumeID == "" || in.Level != LevelCritical {
+	// GitRisk is set again by the resume inspection. A medium git-risk
+	// approval is not critical, and a plain retry never reaches this bind.
+	if req.ResumeID == "" || (in.Level != LevelCritical && in.GitRisk == "") {
 		return false
 	}
 	b, ok := e.binds[req.ResumeID]

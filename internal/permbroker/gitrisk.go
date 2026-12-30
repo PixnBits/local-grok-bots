@@ -12,7 +12,10 @@ import (
 // makes a git command ask. Claude Bash and run_shell both use it. The
 // scan reads the bot repo, included files, attribute files, hooks in the
 // git directory, the bot and user git config, and the managed environment
-// stored for that bot. A missing file is not itself a reason.
+// stored for that bot. A missing file is not itself a reason. The stock
+// git-lfs filter keys on the system git config and on each home's
+// .gitconfig and .config/git/config are not a reason. Any other filter,
+// and every repo or worktree filter, still is.
 func gitConfigRisk(ws string, homes, env []string) string {
 	return gitConfigRiskExtra(ws, homes, env, nil)
 }
@@ -460,7 +463,60 @@ func scanGitFile(path string, seen map[string]bool, depth int, homes []string, m
 			return why
 		}
 	}
-	return scanConfig(b, filepath.Dir(abs), seen, depth, homes)
+	return scanConfig(b, filepath.Dir(abs), seen, depth, homes, hostLevelGitConfig(abs, homes))
+}
+
+// hostLevelGitConfig is a system or home git config file. Repo config,
+// worktree config, attribute files, and included files are not host files
+// even when they contain the same filter.lfs keys. An include of another
+// path is still scanned as that path.
+func hostLevelGitConfig(abs string, homes []string) bool {
+	if sameCleanPath(abs, systemGitconfig) {
+		return true
+	}
+	for _, home := range homes {
+		home = strings.TrimSpace(home)
+		if home == "" {
+			continue
+		}
+		if sameCleanPath(abs, filepath.Join(home, ".gitconfig")) || sameCleanPath(abs, filepath.Join(home, ".config", "git", "config")) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameCleanPath(abs, other string) bool {
+	other = strings.TrimSpace(other)
+	if other == "" {
+		return false
+	}
+	got, err := filepath.Abs(other)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(abs) == filepath.Clean(got)
+}
+
+// stockHostLFS is the git-lfs filter block written by a normal install.
+// The values are exact. A different program, a different filter name, or
+// an extra key still asks.
+func stockHostLFS(section, sub, key, val string) bool {
+	if section != "filter" || sub != "lfs" {
+		return false
+	}
+	switch key {
+	case "clean":
+		return val == "git-lfs clean -- %f"
+	case "smudge":
+		return val == "git-lfs smudge -- %f"
+	case "process":
+		return val == "git-lfs filter-process"
+	case "required":
+		return val == "true"
+	default:
+		return false
+	}
 }
 
 func isAttrPath(path string) bool {
@@ -514,7 +570,7 @@ func scanAttrPath(path string) string {
 	return scanAttr(b)
 }
 
-func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []string) string {
+func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []string, host bool) string {
 	section := ""
 	sub := ""
 	var includes []string
@@ -526,7 +582,10 @@ func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []s
 		}
 		if strings.HasPrefix(trim, "[") {
 			section, sub = sectionParts(trim)
-			if section == "filter" {
+			// A host [filter "lfs"] is read key by key so the stock git-lfs
+			// values can be skipped. Every other filter section still asks
+			// before its keys, including a repo-local [filter "lfs"].
+			if section == "filter" && !(host && sub == "lfs") {
 				return "filter"
 			}
 			if section == "includeif" {
@@ -539,6 +598,9 @@ func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []s
 			continue
 		}
 		if why := riskyConfig(section, sub, key, val); why != "" {
+			if host && stockHostLFS(section, sub, key, val) {
+				continue
+			}
 			if why == "core.attributesFile" {
 				if awhy := scanAttrPath(resolveInclude(val, dir, homes)); awhy != "" {
 					return awhy
