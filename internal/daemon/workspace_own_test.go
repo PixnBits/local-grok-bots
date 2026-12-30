@@ -8,6 +8,7 @@ import (
 
 	"github.com/PixnBits/local-grok-bots/internal/model"
 	"github.com/PixnBits/local-grok-bots/internal/sandbox"
+	"github.com/PixnBits/local-grok-bots/internal/store"
 )
 
 type ownCall struct {
@@ -32,7 +33,7 @@ func TestWorkspaceOwnedForJail(t *testing.T) {
 	uid, gid := sandbox.JailIDs()
 	assertOwned(t, calls, app.ws, uid, gid, 0o750)
 
-	if _, err := app.toolWriteFile("bot", map[string]any{"path": "sub/dir/note.txt", "content": "hi"}); err != nil {
+	if _, err := app.toolWriteFile(t.Context(), store.Bot{ID: "bot"}, map[string]any{"path": "sub/dir/note.txt", "content": "hi"}); err != nil {
 		t.Fatal(err)
 	}
 	root := app.botWorkspace("bot")
@@ -95,7 +96,7 @@ func TestWorkspaceNonRootSkipsChown(t *testing.T) {
 	app := newApp(t, "", fakeModel{fn: func(model.ChatRequest) (model.ChatResponse, error) {
 		return model.ChatResponse{Content: "no"}, nil
 	}})
-	if _, err := app.toolWriteFile("bot", map[string]any{"path": "sub/dir/note.txt", "content": "hi"}); err != nil {
+	if _, err := app.toolWriteFile(t.Context(), store.Bot{ID: "bot"}, map[string]any{"path": "sub/dir/note.txt", "content": "hi"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 0 {

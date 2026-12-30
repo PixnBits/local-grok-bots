@@ -110,6 +110,8 @@ func TestGolden_ReadonlyStillAsks(t *testing.T) {
 		"echo $(id)",
 		"echo a && rm -rf b",
 		"git status || git diff",
+		"cat x || cat x",
+		"cat /work/x || cat /work/x",
 		"cd /tmp && cat /work/x",
 		"cd /work && cd /work/repo && cat /work/x",
 		"cat /work/x; cat /work/x",

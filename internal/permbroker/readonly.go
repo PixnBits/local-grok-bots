@@ -1,6 +1,9 @@
 package permbroker
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // autoReadonlyActor is the audit actor for cli.permission.auto_allow_readonly.
 const autoReadonlyActor = "auto_readonly"
@@ -74,12 +77,50 @@ func (e *Engine) pureReadonlyShape(req Request, in inspected) bool {
 	if !ok {
 		return false
 	}
+	ws := strings.TrimSpace(req.Workspace)
+	if b, ok := e.bots[req.BotID]; ok && strings.TrimSpace(b.Workspace) != "" {
+		ws = b.Workspace
+	}
+	if ws == "" {
+		ws = strings.TrimSpace(req.Cwd)
+	}
 	for _, p := range paths {
-		if pureSecretBase(strings.ToLower(pathBase(p))) {
+		if pureSecretPath(p) || pureSecretLinkTarget(p, req.Cwd, ws) {
 			return false
 		}
 	}
 	return true
+}
+
+// pureSecretLinkTarget is true when the resolved path stays inside
+// workspace and that target looks secret. Intermediate directory links
+// count. The resolved workspace-relative path gets the same checks a
+// spelled path gets. A link that leaves the workspace is already
+// refused before the pure skip.
+func pureSecretLinkTarget(p, cwd, workspace string) bool {
+	if strings.TrimSpace(workspace) == "" {
+		return false
+	}
+	abs := hostAbs(p, cwd, workspace)
+	if abs == "" {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return false
+	}
+	ws := workspace
+	if resolved, rerr := filepath.EvalSymlinks(workspace); rerr == nil {
+		ws = resolved
+	}
+	if !workspaceInside(real, ws) {
+		return false
+	}
+	rel, err := filepath.Rel(ws, real)
+	if err != nil {
+		return true
+	}
+	return pureSecretPath(rel) || readonlyPathRefused(rel)
 }
 
 // readonlyCommandOK is true when every part is in the fixed set and every
@@ -166,7 +207,7 @@ func readonlyPart(argv []string, cwd, workspace string) bool {
 		return filterOperandsInside(argv, cwd, workspace)
 	}
 	for _, p := range paths {
-		if readonlyPathRefused(p) || !operandInside(p, cwd, workspace) {
+		if readonlyPathRefused(p) || pureSecretLinkTarget(p, cwd, workspace) || !operandInside(p, cwd, workspace) {
 			return false
 		}
 	}
@@ -179,7 +220,7 @@ func filterOperandsInside(argv []string, cwd, workspace string) bool {
 		return false
 	}
 	for _, p := range files {
-		if readonlyPathRefused(p) || !operandInside(p, cwd, workspace) {
+		if readonlyPathRefused(p) || pureSecretLinkTarget(p, cwd, workspace) || !operandInside(p, cwd, workspace) {
 			return false
 		}
 	}

@@ -3,6 +3,7 @@ package permbroker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 )
@@ -124,6 +125,9 @@ func (e *Engine) raiseToCurrent(req Request, in inspected) inspected {
 }
 
 func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
+	if nativeFileTool(req.ToolName) {
+		return inspectNativeFile(ctx, req, snap)
+	}
 	in := inspected{Literal: true, AdvisorySource: "table"}
 	ws, repos := snap.ws, snap.repos
 	cwd := req.Cwd
@@ -315,6 +319,76 @@ func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 	}
 	in.CriticalReason = criticalReason(in.Level, in.Argv, in.Raw, cwd, ws)
 	return in
+}
+
+func nativeFileTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "edit_file", "write_file", "delete_file":
+		return true
+	default:
+		return false
+	}
+}
+
+// inspectNativeFile classifies edit_file and write_file as a shell write of
+// the path, and delete_file as rm of the path. The hash is the tool payload,
+// so a printf or rm rule does not cover the call.
+func inspectNativeFile(ctx context.Context, req Request, snap evalSnap) inspected {
+	path := ""
+	if paths := toolPaths(req.ToolInput); len(paths) > 0 {
+		path = fileClassPath(paths[0])
+	}
+	cmd := shellWriteCommand(path)
+	if strings.EqualFold(strings.TrimSpace(req.ToolName), "delete_file") {
+		cmd = shellRmCommand(path)
+	}
+	raw, err := json.Marshal(map[string]string{"command": cmd})
+	if err != nil {
+		raw = []byte(`{"command":""}`)
+	}
+	shellReq := req
+	shellReq.ToolName = "run_shell"
+	shellReq.ToolInput = raw
+	in := inspectSnap(ctx, shellReq, snap)
+	canon, ok := canonicalJSON(req.ToolInput)
+	if !ok {
+		canon = string(req.ToolInput)
+	}
+	in.Hash = hashRaw(req.ToolName, canon)
+	in.Argv = nil
+	in.Parts = nil
+	in.Operators = nil
+	return in
+}
+
+// fileClassPath is the jail path a native file tool writes. Relative
+// paths are under /work so the broker judges the workspace file, not a
+// path relative to the shell cwd.
+func fileClassPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return path
+	}
+	if path == "/work" || strings.HasPrefix(path, "/work/") {
+		return path
+	}
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return "/work/" + filepath.ToSlash(path)
+}
+
+// shellWriteCommand is the shell write edit_file and write_file are classified as.
+func shellWriteCommand(path string) string {
+	return "printf x > " + shellSingleQuote(path)
+}
+
+func shellRmCommand(path string) string {
+	return "rm -- " + shellSingleQuote(path)
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // shippedLevel is the builtin table level. Policy raises, the classifier,
