@@ -205,17 +205,21 @@ func inspectSnap(ctx context.Context, req Request, snap evalSnap) inspected {
 		}
 		assignEnv := shellGitLocationEnv(raw)
 		drifted, driftWhy := gitDriftSnap(snap, req, ws, parsed)
+		extra := gitCommandDirs(parsed.Argv, req.Cwd, ws)
+		for _, p := range parsed.Parts {
+			extra = append(extra, gitCommandDirs(p.Argv, req.Cwd, ws)...)
+		}
+		env := append(append([]string(nil), snap.env...), assignEnv...)
 		if gitRiskTool(req.ToolName) && (commandUsesGit(parsed) || len(assignEnv) > 0) {
-			extra := gitCommandDirs(parsed.Argv, req.Cwd, ws)
-			for _, p := range parsed.Parts {
-				extra = append(extra, gitCommandDirs(p.Argv, req.Cwd, ws)...)
-			}
-			env := append(append([]string(nil), snap.env...), assignEnv...)
 			if why := gitConfigRiskExtra(ws, snap.homes, env, extra); why != "" {
 				in.GitRisk = why
 				in.Eligible = false
 				in.HardAsk = true
 			}
+		}
+		// Digest before the lock. Ask stores it; resume compares it.
+		if gitRiskTool(req.ToolName) {
+			in.GitState = gitStateDigest(ws, snap.homes, env, extra)
 		}
 		if drifted {
 			in.GitReason = driftWhy

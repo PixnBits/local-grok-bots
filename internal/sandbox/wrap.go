@@ -216,6 +216,27 @@ for arg in "$@"; do
       ;;
   esac
 done
+# git --version and git version reject a later -c. The probes below append
+# -c before the subcommand, so those forms exit 129 with "unknown switch c".
+# Only the bare forms run here. --exec-path, -C, and any other option stay
+# on the normal path. These forms do not read repository config.
+ver_cmd=
+case "$sub" in
+  version) ver_cmd=version ;;
+esac
+if [ -z "$ver_cmd" ] && [ -z "$sub" ]; then
+  case "$1" in
+    --version) ver_cmd=--version ;;
+  esac
+fi
+if [ -n "$ver_cmd" ]; then
+  if [ "$#" -eq 1 ]; then
+    exec "$real" "$ver_cmd"
+  fi
+  if [ "$#" -eq 2 ] && [ "$2" = "--build-options" ]; then
+    exec "$real" "$ver_cmd" --build-options
+  fi
+fi
 GHPORT=
 need_bridge=0
 found_url=0
