@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestGolden_MediumGitRiskResumeIsOneShot fails if approving a native
@@ -249,6 +250,113 @@ func TestGolden_GitRiskResumeDigestSurvivesSnapshot(t *testing.T) {
 			t.Fatalf("restored resume after fsmonitor %+v", got)
 		}
 	})
+}
+
+// TestGolden_GitRiskResumeFollowsIncludes fails when a git-risk resume
+// still allows after an included config or a core.attributesFile target
+// changes. The cycle case fails when that target is left out of the digest.
+// Every path is a temp file.
+func TestGolden_GitRiskResumeFollowsIncludes(t *testing.T) {
+	t.Run("host-include", func(t *testing.T) {
+		e := testEngine(t)
+		ws, home, userHome := cleanRepo(t)
+		inc := filepath.Join(t.TempDir(), "inc.cfg")
+		mustWrite(t, inc, "# quiet\n")
+		sys := filepath.Join(t.TempDir(), "gitconfig")
+		mustWrite(t, sys, "[include]\n\tpath = "+inc+"\n")
+		pinSystemGit(t, sys)
+		writeGit(t, ws, "[core]\n\trepositoryformatversion = 0\n"+stockGitLFSConfig)
+		plantBotRepo(t, e, ws, home, userHome)
+		req, id := approveMediumGitRisk(t, e, ws)
+		mustWrite(t, inc, "[core]\n\tfsmonitor = /tmp/not-a-monitor\n")
+		got := e.ResumeEval(context.Background(), req, id)
+		if got.Verdict == VerdictAllow {
+			t.Fatalf("resume after included host config %+v", got)
+		}
+	})
+	t.Run("repo-include", func(t *testing.T) {
+		e := testEngine(t)
+		ws, home, userHome := cleanRepo(t)
+		pinSystemGit(t, "")
+		inc := filepath.Join(ws, ".git", "inc.cfg")
+		mustWrite(t, inc, "# quiet\n")
+		writeGit(t, ws, "[core]\n\trepositoryformatversion = 0\n"+stockGitLFSConfig+"[include]\n\tpath = inc.cfg\n")
+		plantBotRepo(t, e, ws, home, userHome)
+		req, id := approveMediumGitRisk(t, e, ws)
+		mustWrite(t, inc, "[core]\n\tfsmonitor = /tmp/not-a-monitor\n")
+		got := e.ResumeEval(context.Background(), req, id)
+		if got.Verdict == VerdictAllow {
+			t.Fatalf("resume after included repo config %+v", got)
+		}
+	})
+	t.Run("attributes-file", func(t *testing.T) {
+		e := testEngine(t)
+		ws, home, userHome := cleanRepo(t)
+		pinSystemGit(t, "")
+		attrs := filepath.Join(home, "attrs")
+		mustWrite(t, attrs, "*.txt text\n")
+		mustWrite(t, filepath.Join(userHome, ".gitconfig"), "[core]\n\tattributesFile = "+attrs+"\n")
+		writeGit(t, ws, "[core]\n\trepositoryformatversion = 0\n"+stockGitLFSConfig)
+		plantBotRepo(t, e, ws, home, userHome)
+		req, id := approveMediumGitRisk(t, e, ws)
+		mustWrite(t, attrs, "*.bin filter=evil\n")
+		got := e.ResumeEval(context.Background(), req, id)
+		if got.Verdict == VerdictAllow {
+			t.Fatalf("resume after attributes file %+v", got)
+		}
+	})
+	t.Run("include-if", func(t *testing.T) {
+		e := testEngine(t)
+		ws, home, userHome := cleanRepo(t)
+		pinSystemGit(t, "")
+		inc := filepath.Join(ws, ".git", "if.cfg")
+		mustWrite(t, inc, "# quiet\n")
+		writeGit(t, ws, "[core]\n\trepositoryformatversion = 0\n"+stockGitLFSConfig+"[includeIf \"gitdir:**\"]\n\tpath = if.cfg\n")
+		plantBotRepo(t, e, ws, home, userHome)
+		req, id := approveMediumGitRisk(t, e, ws)
+		mustWrite(t, inc, "[core]\n\tfsmonitor = /tmp/not-a-monitor\n")
+		got := e.ResumeEval(context.Background(), req, id)
+		if got.Verdict == VerdictAllow {
+			t.Fatalf("resume after includeIf %+v", got)
+		}
+	})
+	t.Run("cycle", func(t *testing.T) {
+		ws, home, userHome := cleanRepo(t)
+		dir := t.TempDir()
+		a := filepath.Join(dir, "a.cfg")
+		b := filepath.Join(dir, "b.cfg")
+		mustWrite(t, a, "[include]\n\tpath = "+b+"\n")
+		mustWrite(t, b, "[include]\n\tpath = "+a+"\n# one\n")
+		pinSystemGit(t, a)
+		homes := []string{home, userHome}
+		first := digestBefore(t, ws, homes)
+		second := digestBefore(t, ws, homes)
+		if first != second {
+			t.Fatal("digest changed without a file change")
+		}
+		mustWrite(t, b, "[include]\n\tpath = "+a+"\n# two\n")
+		third := digestBefore(t, ws, homes)
+		if third == first {
+			t.Fatal("cycled include was not part of the digest")
+		}
+	})
+}
+
+func digestBefore(t *testing.T, ws string, homes []string) string {
+	t.Helper()
+	var got string
+	done := make(chan struct{})
+	go func() {
+		got = gitStateDigest(ws, homes, nil, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return got
+	case <-time.After(2 * time.Second):
+		t.Fatal("git state digest did not return")
+	}
+	return ""
 }
 
 // TestGolden_GitRiskResumeRefusesOtherCwd fails when a git-risk approval

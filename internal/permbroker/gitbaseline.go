@@ -274,8 +274,111 @@ func gitStateDigest(ws string, homes, env, extra []string) string {
 		writeExtraGitState(&b, dir)
 	}
 	writeGitEnvState(&b, env)
+	writeFollowedConfigs(&b, ws, homes, env, extra)
 	sum := sha256.Sum256([]byte(b.String()))
 	return fmt.Sprintf("%x", sum[:])
+}
+
+// writeFollowedConfigs hashes include, includeIf, and core.attributesFile
+// targets reached from the config files already covered above. The walk
+// uses the scan depth limit and records each path once.
+func writeFollowedConfigs(b *strings.Builder, ws string, homes, env, extra []string) {
+	seen := map[string]bool{}
+	var walk func(path string, depth int, emit bool)
+	walk = func(path string, depth int, emit bool) {
+		if depth > 8 {
+			return
+		}
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		abs := path
+		if a, err := filepath.Abs(path); err == nil {
+			abs = a
+		}
+		abs = filepath.Clean(abs)
+		if seen[abs] {
+			return
+		}
+		seen[abs] = true
+		data, state := readFollowState(abs)
+		if emit {
+			switch state {
+			case "ok":
+				sum := sha256.Sum256(data)
+				fmt.Fprintf(b, "follow %s %x\n", abs, sum[:])
+			case "missing":
+				fmt.Fprintf(b, "follow %s missing\n", abs)
+			default:
+				fmt.Fprintf(b, "follow %s error\n", abs)
+			}
+		}
+		if state != "ok" {
+			return
+		}
+		for _, ref := range uniqueCleanPaths(configFollowRefs(data, filepath.Dir(abs), homes)) {
+			walk(ref, depth+1, true)
+		}
+	}
+	for _, root := range uniqueCleanPaths(digestConfigRoots(ws, homes, env, extra)) {
+		walk(root, 0, false)
+	}
+}
+
+func digestConfigRoots(ws string, homes, env, extra []string) []string {
+	var roots []string
+	ws = strings.TrimSpace(ws)
+	if ws != "" {
+		roots = append(roots, gitConfigPath(ws))
+		if dir, ok := gitDir(ws); ok {
+			roots = append(roots, filepath.Join(dir, "config.worktree"))
+		}
+	}
+	if p := strings.TrimSpace(systemGitconfig); p != "" {
+		roots = append(roots, p)
+	}
+	for _, h := range cleanHomes(homes) {
+		roots = append(roots,
+			filepath.Join(h, ".gitconfig"),
+			filepath.Join(h, ".config", "git", "config"),
+		)
+	}
+	for _, dir := range uniqueCleanPaths(extra) {
+		roots = append(roots, gitConfigPath(dir))
+		if gd, ok := gitDir(dir); ok {
+			roots = append(roots, filepath.Join(gd, "config.worktree"))
+		} else if dirLooksLikeGit(dir) {
+			roots = append(roots, filepath.Join(dir, "config"))
+		}
+	}
+	vals := map[string]string{}
+	for _, e := range env {
+		k, v, ok := strings.Cut(e, "=")
+		if ok {
+			vals[k] = v
+		}
+	}
+	for _, name := range []string{"GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"} {
+		if p := strings.TrimSpace(vals[name]); p != "" {
+			roots = append(roots, p)
+		}
+	}
+	if dir := strings.TrimSpace(vals["GIT_DIR"]); dir != "" {
+		roots = append(roots, filepath.Join(dir, "config"))
+	}
+	return roots
+}
+
+func readFollowState(path string) ([]byte, string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, "missing"
+		}
+		return nil, "error"
+	}
+	return b, "ok"
 }
 
 func writeFilePiece(b *strings.Builder, name, path string) {

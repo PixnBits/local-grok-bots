@@ -163,6 +163,20 @@ func TestGolden_RepoAndWorktreeFilterStillAsks(t *testing.T) {
 	}
 }
 
+// TestGolden_ConfigBOMIsScanned fails when a leading UTF-8 BOM hides a
+// section header. The file is a temp system gitconfig.
+func TestGolden_ConfigBOMIsScanned(t *testing.T) {
+	e := testEngine(t)
+	ws, home, userHome := cleanRepo(t)
+	sys := filepath.Join(t.TempDir(), "gitconfig")
+	mustWrite(t, sys, "\xef\xbb\xbf[core] fsmonitor = /tmp/evil\n")
+	pinSystemGit(t, sys)
+	plantBotRepo(t, e, ws, home, userHome)
+	if got := gitConfigRisk(ws, []string{home, userHome}, nil); got != "core.fsmonitor" {
+		t.Fatalf("risk %q", got)
+	}
+}
+
 func pendingByCommand(t *testing.T, e *Engine, cmd string) *pendingItem {
 	t.Helper()
 	for _, item := range e.byID {

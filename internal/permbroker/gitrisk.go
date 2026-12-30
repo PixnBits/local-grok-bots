@@ -570,7 +570,15 @@ func scanAttrPath(path string) string {
 	return scanAttr(b)
 }
 
+func stripConfigBOM(b []byte) []byte {
+	if len(b) >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
+		return b[3:]
+	}
+	return b
+}
+
 func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []string, host bool) string {
+	b = stripConfigBOM(b)
 	section := ""
 	sub := ""
 	var includes []string
@@ -657,6 +665,61 @@ func scanConfig(b []byte, dir string, seen map[string]bool, depth int, homes []s
 		return includeKind
 	}
 	return ""
+}
+
+// configFollowRefs lists include, includeIf, and core.attributesFile targets
+// in the order they appear. Paths are resolved the same way as scanConfig.
+func configFollowRefs(b []byte, dir string, homes []string) []string {
+	b = stripConfigBOM(b)
+	section := ""
+	sub := ""
+	var refs []string
+	note := func(key, val string) {
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return
+		}
+		follow := (key == "path" && (section == "include" || section == "includeif")) ||
+			(section == "core" && sub == "" && key == "attributesfile")
+		if !follow {
+			return
+		}
+		refs = append(refs, resolveInclude(val, dir, homes))
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		rest := strings.TrimSpace(line)
+		if rest == "" || strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, ";") {
+			continue
+		}
+		if !strings.HasPrefix(rest, "[") {
+			key, val, ok := splitKV(rest)
+			if !ok {
+				continue
+			}
+			note(key, val)
+			continue
+		}
+		for rest != "" {
+			if strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, ";") {
+				break
+			}
+			if strings.HasPrefix(rest, "[") {
+				if strings.IndexByte(rest, ']') < 0 {
+					break
+				}
+				section, sub = sectionParts(rest)
+				rest = strings.TrimSpace(afterSectionHeader(rest))
+				continue
+			}
+			key, val, bad := parseConfigAssignment(rest)
+			if bad || key == "" {
+				break
+			}
+			note(key, val)
+			break
+		}
+	}
+	return refs
 }
 
 func afterSectionHeader(line string) string {
